@@ -19,6 +19,7 @@ import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.widget.ListAdapter;
 import android.widget.ListView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.junit.Before;
@@ -310,6 +311,72 @@ public class Flow {
         assertTrue(ShadowToast.getTextOfLatestToast().startsWith("Receiving is on."));
         e.stop();
         until("stopped", () -> e.now == null);
+    }
+
+    /** Counts what goes on to SwitchActivity: Robolectric can't start an activity from a tile. */
+    public static class Tile extends ReceiveTile {
+        int opened;
+
+        @Override
+        void open() {
+            opened++;
+        }
+    }
+
+    /** With Quick Settings kept open, a tap comes to the tile, and opens nothing unless there is a question. */
+    @Test
+    public void theSwitchCanLeaveQuickSettingsOpen() throws Exception {
+        allowNotifications();
+        Tile t = Robolectric.buildService(Tile.class).create().get();
+        t.onStartListening();
+        e = Engine.get(t);
+        assertNotNull("closes, unless told otherwise", t.getQsTile().getActivityLaunchForClick());
+        t.onClick();
+        assertEquals(1, t.opened);
+
+        Switch closes = Robolectric.buildActivity(SettingsActivity.class).setup().get().findViewById(R.id.tile_closes);
+        assertTrue(closes.isChecked());
+        closes.performClick();
+        t.onStartListening();
+        assertNull("the tap comes to the tile", t.getQsTile().getActivityLaunchForClick());
+        t.onClick();
+        assertEquals("1 No adapter", says(t));
+        assertNull(e.now);
+
+        plug(true);
+        engine(READY + request(1, "0.01", "", "a.txt") + "while [ ! -e \"$answers/accept-1\" ]; do sleep 0.05; done\necho 'accepted 1'\n"
+                + "echo 'receiving 1: 40% (0.01 MB) at 0.1 s'\n" + UNTIL_STOPPED);
+        t.onClick();
+        assertEquals("2 Starting", says(t));
+        until("asked", () -> says(t).equals("2 Accept or decline?"));
+        e.answer("1", true);
+        until("receiving", () -> says(t).equals("2 Receiving a file"));
+        t.onClick();
+        assertEquals("a transfer goes on", "2 Receiving a file", says(t));
+        assertTrue(in(TransferStatus.Phase.MOVING));
+        e.stop();
+        until("off", () -> says(t).equals("1 Receiving off"));
+
+        engine(READY + UNTIL_STOPPED);
+        t.onClick();
+        until("ready", () -> says(t).equals("2 Ready to receive"));
+        t.onClick();
+        assertEquals("1 Stopping", says(t));
+        until("off", () -> says(t).equals("1 Receiving off"));
+        assertEquals(1, t.opened);
+
+        // Android must ask about the adapter first, over the closed Quick Settings.
+        plug(false);
+        t.onClick();
+        assertEquals(2, t.opened);
+        assertNull(e.now);
+
+        closes = Robolectric.buildActivity(SettingsActivity.class).setup().get().findViewById(R.id.tile_closes);
+        assertFalse("kept", closes.isChecked());
+        closes.performClick();
+        t.onStartListening();
+        assertNotNull(t.getQsTile().getActivityLaunchForClick());
+        appStayedClosed();
     }
 
     /** A long press on the tile: Android looks for who answers this, and it is the app's screen. */

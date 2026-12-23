@@ -15,7 +15,8 @@ Movies/DongleDrop, and anything else to Download/DongleDrop.
 - Tested with a Pixel 8 Pro (Android 17), a TP-Link Archer T3U Nano (`2357:012e`, RTL8822BU) and an
   iPad. No other phone, adapter or Apple device has been tried with the app.
 - Receiving can be turned on in the app or with a tap on its switch in Quick Settings, which the
-  app's menu adds. A long press there opens the app.
+  app's menu adds. A long press there opens the app. Quick Settings closes at a tap, unless that is
+  turned off in the app's settings.
 - To receive, the Apple device sends with AirDrop as usual. To send, it needs AirDrop set to
   "Everyone for 10 Minutes".
 - The app needs Android 13 or later, on a 64-bit Arm phone.

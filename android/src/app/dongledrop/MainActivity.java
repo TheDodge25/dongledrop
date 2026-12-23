@@ -33,8 +33,8 @@ import java.util.List;
  * shows its state, so every window (sharing a file from another app opens a second one) shows the
  * same transfer.
  *
- * Files to send are chosen here or shared to the app from any other. Test options, the hop tests
- * and the log are in ToolsActivity, and the licences in LicencesActivity, behind the menu.
+ * Files to send are chosen here or shared to the app from any other. Behind the menu are
+ * SettingsActivity, ToolsActivity (test options, the hop tests and the log) and LicencesActivity.
  */
 public class MainActivity extends Activity implements Engine.Watcher {
     private static final int PICK_FILES = 1;
@@ -139,6 +139,7 @@ public class MainActivity extends Activity implements Engine.Watcher {
             ReceiveTile.add(this);
             return true;
         });
+        m.getMenu().add(R.string.settings).setIntent(new Intent(this, SettingsActivity.class));
         m.getMenu().add(R.string.tools).setIntent(new Intent(this, ToolsActivity.class));
         m.getMenu().add(R.string.licences).setIntent(new Intent(this, LicencesActivity.class));
         m.show();

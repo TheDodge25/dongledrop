@@ -2,6 +2,9 @@
 <resources>
     <string name="app_name">DongleDrop</string>
     <string name="more">More options</string>
+    <string name="settings">Settings</string>
+    <string name="tile_closes">Close Quick Settings after a tap</string>
+    <string name="tile_closes_about">This is about the DongleDrop switch in Quick Settings.\n\nOn: a tap works at once.\n\nOff: Quick Settings stays open, but a tap can take a few seconds to work if you have many tiles from other apps. It still closes when there is something to ask you first.</string>
     <string name="tools">Test tools and log</string>
     <string name="licences">Version and licences</string>
     <string name="version">DongleDrop %1$s\n\nIt is built from the work of many people. These are the licences it comes under.</string>

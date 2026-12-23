@@ -295,6 +295,12 @@ final class Engine {
         return current != null && current.job == Job.RECEIVE && !current.stopped;
     }
 
+    /** Nothing to ask before receiving is turned on, and no screen of ours needed once it is. */
+    boolean canReceiveUnseen() {
+        UsbDevice d = adapter();
+        return d != null && usb.hasPermission(d) && canAsk();
+    }
+
     /** A notification can ask about what someone sends, with no screen of ours up. */
     boolean canAsk() {
         return c.getSystemService(NotificationManager.class).areNotificationsEnabled();

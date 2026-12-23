@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.service.quicksettings.Tile;
@@ -14,13 +15,16 @@ import android.util.Log;
 import android.widget.Toast;
 
 /**
- * The switch in Quick Settings: a tap turns receiving on or off (SwitchActivity does it), and a
- * long press opens the app (Android sends that to MainActivity).
+ * The switch in Quick Settings: a tap turns receiving on or off, and a long press opens the app
+ * (Android sends that to MainActivity).
  *
  * Android connects to three apps' tiles at a time, each for at least 5 s, and a tap on one that it
  * isn't connected to waits for its turn. So this doesn't rely on being connected: Android starts
  * SwitchActivity for a tap by itself, and keeps showing what it was last told, which refresh
  * renews when something changes (an "active tile").
+ *
+ * Starting an activity closes Quick Settings. Someone who would rather have it stay open can turn
+ * that off in SettingsActivity: then a tap comes here, once it is this tile's turn.
  */
 public class ReceiveTile extends TileService implements Engine.Watcher {
     /** What Android was last told, or asked to come and hear; the UI thread's. */
@@ -30,7 +34,7 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
 
     /** Something may have changed: if so, has Android connect to hear it. From the UI thread. */
     static void refresh(Context c, Engine e) {
-        String now = state(e) + text(c, e);
+        String now = shown(c, e);
         if (now.equals(told)) return;
         told = now;
         try {
@@ -60,9 +64,34 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
         super.onDestroy();
     }
 
-    /** Only where Android doesn't start SwitchActivity by itself: 13, or it has just restarted. */
+    /**
+     * Where Android doesn't start SwitchActivity by itself: Quick Settings is to stay open, or this
+     * is Android 13, or Android has just restarted.
+     */
     @Override
     public void onClick() {
+        engine = Engine.get(this);
+        if (closes(this)) {
+            open();
+        } else if (engine.transferring()) {
+            // Never cut short. The tile says what is going on; a toast would be behind it.
+            return;
+        } else if (engine.receiving()) {
+            engine.stop();
+        } else if (engine.adapter() != null) {
+            if (isLocked()) unlockAndRun(this::receive);
+            else receive();
+        }
+    }
+
+    private void receive() {
+        if (engine.transferring() || engine.receiving()) return;
+        if (engine.canReceiveUnseen()) engine.receive();
+        else open();
+    }
+
+    /** Hands the tap to SwitchActivity, which can have Android ask what it must first. */
+    void open() {
         if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(tap(this));
         else startActivityAndCollapse(tapped(this));
     }
@@ -81,7 +110,7 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
 
     @Override
     public void changed() {
-        if (!(state(engine) + text(this, engine)).equals(told)) tell();
+        if (!shown(this, engine).equals(told)) tell();
     }
 
     private void tell() {
@@ -90,9 +119,14 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
         t.setState(state(engine));
         t.setLabel(getString(R.string.app_name));
         t.setSubtitle(text(this, engine));
-        if (Build.VERSION.SDK_INT >= 34) t.setActivityLaunchForClick(tap(this));
+        if (Build.VERSION.SDK_INT >= 34) t.setActivityLaunchForClick(closes(this) ? tap(this) : null);
         t.updateTile();
-        told = state(engine) + text(this, engine);
+        told = shown(this, engine);
+    }
+
+    /** All that Android is told, to see whether it changed. */
+    private static String shown(Context c, Engine e) {
+        return state(e) + text(c, e) + closes(c);
     }
 
     /** Never unavailable, which takes no taps: Android may show this long after it was true. */
@@ -117,6 +151,20 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
             default:
                 return c.getString(R.string.tile_busy);
         }
+    }
+
+    private static SharedPreferences settings(Context c) {
+        return c.getSharedPreferences("settings", MODE_PRIVATE);
+    }
+
+    /** Whether a tap closes Quick Settings, which is what lets it take effect at once. */
+    static boolean closes(Context c) {
+        return settings(c).getBoolean("tile_closes", true);
+    }
+
+    static void setCloses(Context c, boolean closes) {
+        settings(c).edit().putBoolean("tile_closes", closes).apply();
+        refresh(c, Engine.get(c));
     }
 
     /** Has Android offer to put the switch in Quick Settings, which only the person can do. */
