@@ -113,12 +113,6 @@ public class MainActivity extends Activity implements Engine.Watcher {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        engine.shown();
-    }
-
-    @Override
     protected void onStop() {
         engine.onScreen(false);
         engine.unwatch(this);

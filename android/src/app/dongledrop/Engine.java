@@ -162,8 +162,6 @@ final class Engine {
     Wake wake = Wake.ON;
     /** Android refused the background service: the transfer lasts only while the screen is on. */
     boolean needsScreen;
-    /** Receiving starts once the app's screen is up (asked for in Quick Settings). */
-    private boolean receiveOnceShown;
     /** Extra options for the engine, from the test tools. */
     String options = "";
     String hopArgs = "--channels 44,149 --bw 80 --hops 100 --dwell-ms 50 --mode full,fast,lean,lean+xtal,lean+rxpsel,lean+igi,lean+cck --interleave --dump";
@@ -304,15 +302,9 @@ final class Engine {
         return d != null && usb.hasPermission(d) && c.getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
 
-    void receiveOnceShown() {
-        receiveOnceShown = true;
-    }
-
-    /** The app's main screen is up. */
-    void shown() {
-        if (!receiveOnceShown) return;
-        receiveOnceShown = false;
-        if (!transferring()) receive();
+    /** Android is asking whether the app may use the adapter. */
+    boolean awaitingAccess() {
+        return awaitingAccess != null;
     }
 
     void receive() {

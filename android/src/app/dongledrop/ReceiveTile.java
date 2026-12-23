@@ -6,16 +6,17 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
+import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import android.widget.Toast;
 
 /**
- * The switch in Quick Settings that turns receiving on and off without opening the app.
+ * The switch in Quick Settings: a tap turns receiving on or off without opening the app, and a
+ * long press opens it (Android sends that to MainActivity).
  *
- * It opens the app instead where the app is needed: Android has to ask for access to the adapter,
- * notifications are off (nothing else could ask about a request then), or Android doesn't let the
- * transfer start in the background. A tap never cuts a transfer short: that opens the app too.
+ * Where Android has something to ask first, AskActivity has it ask, with nothing else on screen. A
+ * tap never cuts a transfer short.
  */
 public class ReceiveTile extends TileService implements Engine.Watcher {
     private Engine engine;
@@ -46,11 +47,12 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
     @Override
     public void onClick() {
         engine = Engine.get(this);
-        if (engine.now != null) {
-            if (engine.receiving() && !engine.transferring()) engine.stop();
-            else if (engine.now.phase != TransferStatus.Phase.STOPPING) openApp();
-        } else if (engine.adapter() == null) {
+        if (engine.adapter() == null) {
             changed();
+        } else if (engine.transferring()) {
+            Toast.makeText(this, R.string.tile_transfer, Toast.LENGTH_LONG).show();
+        } else if (engine.receiving()) {
+            engine.stop();
         } else if (isLocked()) {
             // Whoever holds a locked phone can't make it visible to others.
             unlockAndRun(this::receive);
@@ -60,22 +62,19 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
     }
 
     private void receive() {
-        // Something else may have started while the phone was being unlocked.
-        if (engine.now != null || engine.adapter() == null) return;
+        // Something may have started while the phone was being unlocked.
+        if (engine.receiving() || engine.transferring()) return;
         if (engine.canReceiveUnseen()) {
             engine.receive();
             if (!engine.needsScreen) return;
         }
-        engine.receiveOnceShown();
-        openApp();
+        ask();
     }
 
-    /** Closes Quick Settings and brings the app's main screen up. */
-    void openApp() {
-        Intent i = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent p = PendingIntent.getActivity(this, 4, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        if (android.os.Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(p);
+    /** Closes Quick Settings and turns receiving on from AskActivity. */
+    void ask() {
+        Intent i = new Intent(this, AskActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 4, i, PendingIntent.FLAG_IMMUTABLE));
         else startActivityAndCollapse(i);
     }
 
@@ -88,8 +87,9 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
         Tile t = getQsTile();
         if (t == null) return;
         TransferStatus.Now n = engine.now;
-        int state = n != null ? Tile.STATE_ACTIVE : engine.adapter() != null ? Tile.STATE_INACTIVE : Tile.STATE_UNAVAILABLE;
-        String now = n != null ? now(n) : getString(state == Tile.STATE_INACTIVE ? R.string.tile_off : R.string.tile_no_adapter);
+        boolean plugged = engine.adapter() != null;
+        int state = engine.receiving() ? Tile.STATE_ACTIVE : plugged ? Tile.STATE_INACTIVE : Tile.STATE_UNAVAILABLE;
+        String now = n != null ? now(n) : getString(plugged ? R.string.tile_off : R.string.tile_no_adapter);
         if (shown.equals(state + now)) return;
         shown = state + now;
         t.setState(state);

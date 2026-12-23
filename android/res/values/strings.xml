@@ -35,6 +35,8 @@
     <string name="tile_add">Add to Quick Settings</string>
     <string name="tile_there">The switch is already in Quick Settings.</string>
     <string name="tile_by_hand">Android couldn\'t add it. You can add it yourself: open Quick Settings and tap the pencil.</string>
+    <string name="tile_transfer">A transfer is running. Press and hold the switch to open DongleDrop.</string>
+    <string name="tile_silent">Receiving is on. Notifications are off, so open DongleDrop to accept what someone sends.</string>
     <string name="tile_off">Receiving off</string>
     <string name="tile_no_adapter">No adapter</string>
     <string name="tile_starting">Starting</string>

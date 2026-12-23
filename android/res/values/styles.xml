@@ -12,6 +12,10 @@
         <item name="android:windowLightNavigationBar">@bool/light</item>
     </style>
 
+    <style name="SeeThrough" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+
     <style name="Heading">
         <item name="android:textSize">20sp</item>
         <item name="android:textColor">@color/text</item>

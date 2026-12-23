@@ -28,8 +28,10 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowToast;
 
 import java.io.File;
 import java.io.RandomAccessFile;
@@ -154,13 +156,13 @@ public class Flow {
         return "printf 'saved\\t" + id + "\\t%s\\n' \"" + path + "\"\n";
     }
 
-    /** The switch in Quick Settings, which counts how often it opened the app. */
+    /** The switch in Quick Settings, which counts how often Android has to ask something. */
     public static class Tile extends ReceiveTile {
-        int opened;
+        int asked;
 
         @Override
-        void openApp() {
-            opened++;
+        void ask() {
+            asked++;
         }
 
         String says() {
@@ -192,15 +194,24 @@ public class Flow {
         assertEquals("2 Starting", t.says());
         until("ready", () -> t.says().equals("2 Ready to receive"));
         t.onClick();
-        assertEquals("2 Stopping", t.says());
-        t.onClick();
+        assertEquals("1 Stopping", t.says());
         until("off", () -> t.says().equals("1 Receiving off"));
         assertNull(e.now);
-        assertEquals(0, t.opened);
+        // Off, and on again before it is off.
+        t.onClick();
+        until("ready again", () -> t.says().equals("2 Ready to receive"));
+        t.onClick();
+        t.onClick();
+        assertEquals("2 Starting", t.says());
+        until("ready once more", () -> t.says().equals("2 Ready to receive"));
+        t.onClick();
+        until("off", () -> t.says().equals("1 Receiving off"));
+        assertEquals(0, t.asked);
         assertTrue(e.results.isEmpty());
+        assertNull("the app stayed closed", Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity());
     }
 
-    /** A tap on the tile during a transfer, or with a question open, shows it and stops nothing. */
+    /** A tap on the tile during a transfer, or with a question open, stops nothing. */
     @Test
     public void theTileNeverCutsATransferShort() throws Exception {
         plug(true);
@@ -214,34 +225,80 @@ public class Flow {
         e.answer("1", true);
         until("receiving", () -> t.says().equals("2 Receiving 40%"));
         t.onClick();
-        assertEquals(2, t.opened);
+        assertEquals("2 Receiving 40%", t.says());
+        assertTrue(ShadowToast.getTextOfLatestToast().startsWith("A transfer is running."));
         assertTrue(in(TransferStatus.Phase.MOVING));
         e.stop();
         until("stopped", () -> e.now == null);
     }
 
-    /** Where Android must ask for the adapter, or nothing could ask about a request, the app opens. */
+    /** A search for a device to send to gives way: the tap is for receiving. */
     @Test
-    public void theTileOpensTheAppWhereItIsNeeded() throws Exception {
+    @Config(shadows = NoSocket.class)
+    public void theTileTakesOverFromASearch() throws Exception {
+        plug(true);
+        Tile t = tile();
+        File photo = new File(lib, "photo.jpg");
+        Files.writeString(photo.toPath(), "hello");
+        engine("echo 'to send: photo.jpg (0.01 MB)'\necho 'looking for receivers (300 s)'\n" + UNTIL_STOPPED);
+        e.send(Collections.singletonList(Uri.fromFile(photo)));
+        until("looking", () -> in(TransferStatus.Phase.LOOKING));
+        assertEquals("1 Adapter in use", t.says());
+        engine(READY + UNTIL_STOPPED);
+        t.onClick();
+        until("ready", () -> t.says().equals("2 Ready to receive"));
+        t.onClick();
+        until("off", () -> e.now == null);
+    }
+
+    /** Where Android must ask something first, only its question shows, not the app. */
+    @Test
+    public void theTileHasAndroidAskFirst() throws Exception {
         plug(false);
         Tile t = tile();
         engine(READY + UNTIL_STOPPED);
         t.onClick();
-        assertEquals(1, t.opened);
-        assertNull("not before the app is up", e.now);
+        assertEquals(1, t.asked);
+        assertNull("not before the question", e.now);
+
+        Application app = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        ActivityController<AskActivity> ask = Robolectric.buildActivity(AskActivity.class).setup();
+        assertTrue(e.awaitingAccess());
+        assertFalse("stays while Android asks", ask.get().isFinishing());
         plug(true);
-        Shadows.shadowOf(t.getSystemService(NotificationManager.class)).setNotificationsEnabled(false);
+        app.sendBroadcast(new Intent("app.dongledrop.USB_PERMISSION").setPackage(app.getPackageName())
+                .putExtra(UsbManager.EXTRA_DEVICE, adapter).putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true));
+        until("ready", () -> t.says().equals("2 Ready to receive"));
+        assertTrue(ask.get().isFinishing());
+        assertNull("the app stayed closed", Shadows.shadowOf(app).getNextStartedActivity());
         t.onClick();
-        assertEquals(2, t.opened);
-        assertNull(e.now);
-        open();
+        until("off", () -> e.now == null);
+        // Allowed now: the next tap asks nothing.
+        t.onClick();
+        assertEquals(1, t.asked);
         assertTrue(e.receiving());
-        until("ready", () -> in(TransferStatus.Phase.READY));
+        t.onClick();
+        until("off again", () -> e.now == null);
+
+        // With notifications off it still turns on, and says where to accept.
+        Shadows.shadowOf(app.getSystemService(NotificationManager.class)).setNotificationsEnabled(false);
+        t.onClick();
+        assertEquals(2, t.asked);
+        ask = Robolectric.buildActivity(AskActivity.class).setup();
+        assertTrue(ask.get().isFinishing());
+        assertTrue(e.receiving());
+        assertTrue(ShadowToast.getTextOfLatestToast().startsWith("Receiving is on."));
         e.stop();
         until("stopped", () -> e.now == null);
-        // Once: not again whenever the app comes up.
-        e.shown();
-        assertNull(e.now);
+    }
+
+    /** A long press on the tile: Android looks for who answers this, and it is the app's screen. */
+    @Test
+    public void aLongPressOnTheTileOpensTheApp() {
+        Application app = RuntimeEnvironment.getApplication();
+        Intent i = new Intent("android.service.quicksettings.action.QS_TILE_PREFERENCES").setPackage(app.getPackageName());
+        assertEquals(MainActivity.class.getName(), app.getPackageManager().resolveActivity(i, 0).activityInfo.name);
     }
 
     /** Any name: the engine writes what would break its lines as %XX. */
