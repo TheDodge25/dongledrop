@@ -22,7 +22,8 @@ section() { # title, files...
     section "owly (AWDL and AirDrop; changed)" vendor/owly-awdl/LICENSE
     section "smoltcp (TCP/IP; changed)" vendor/smoltcp/LICENSE-0BSD.txt
     section "tokio-smoltcp (changed)" vendor/tokio-smoltcp/NOTICE.md
-    section "The Rust standard library, by The Rust Project Contributors" "$(rustc --print sysroot)/share/doc/rust/licenses/MIT.txt"
+        sed 's/<year> <copyright holders>/The Rust Project Contributors/' "$(rustc --print sysroot)/share/doc/rust/licenses/MIT.txt" \
+        | section "The Rust standard library" /dev/stdin
 } > "$out"
 
 cargo fetch --quiet --locked --target aarch64-linux-android
