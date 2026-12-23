@@ -2,6 +2,7 @@ package app.dongledrop;
 
 import android.app.PendingIntent;
 import android.app.StatusBarManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -9,28 +10,43 @@ import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
+import android.util.Log;
 import android.widget.Toast;
 
 /**
- * The switch in Quick Settings: a tap turns receiving on or off without opening the app, and a
- * long press opens it (Android sends that to MainActivity).
+ * The switch in Quick Settings: a tap turns receiving on or off (SwitchActivity does it), and a
+ * long press opens the app (Android sends that to MainActivity).
  *
- * Where Android has something to ask first, AskActivity has it ask, with nothing else on screen. A
- * tap never cuts a transfer short.
+ * Android connects to three apps' tiles at a time, each for at least 5 s, and a tap on one that it
+ * isn't connected to waits for its turn. So this doesn't rely on being connected: Android starts
+ * SwitchActivity for a tap by itself, and keeps showing what it was last told, which refresh
+ * renews when something changes (an "active tile").
  */
 public class ReceiveTile extends TileService implements Engine.Watcher {
-    private Engine engine;
-    /** What the tile shows, to change it only when it changes: progress comes four times a second. */
-    private String shown = "";
+    /** What Android was last told, or asked to come and hear; the UI thread's. */
+    private static String told;
 
-    /** Quick Settings is open, or about to be. */
+    private Engine engine;
+
+    /** Something may have changed: if so, has Android connect to hear it. From the UI thread. */
+    static void refresh(Context c, Engine e) {
+        String now = state(e) + text(c, e);
+        if (now.equals(told)) return;
+        told = now;
+        try {
+            requestListeningState(c, new ComponentName(c, ReceiveTile.class));
+        } catch (RuntimeException x) {
+            // A second user of the phone, say. The tile is late, no more.
+            Log.w("ReceiveTile", "can't refresh", x);
+        }
+    }
+
     @Override
     public void onStartListening() {
         engine = Engine.get(this);
-        shown = "";
         engine.unwatch(this);
         engine.watch(this);
-        changed();
+        tell();
     }
 
     @Override
@@ -44,38 +60,19 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
         super.onDestroy();
     }
 
+    /** Only where Android doesn't start SwitchActivity by itself: 13, or it has just restarted. */
     @Override
     public void onClick() {
-        engine = Engine.get(this);
-        if (engine.adapter() == null) {
-            changed();
-        } else if (engine.transferring()) {
-            Toast.makeText(this, R.string.tile_transfer, Toast.LENGTH_LONG).show();
-        } else if (engine.receiving()) {
-            engine.stop();
-        } else if (isLocked()) {
-            // Whoever holds a locked phone can't make it visible to others.
-            unlockAndRun(this::receive);
-        } else {
-            receive();
-        }
+        if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(tap(this));
+        else startActivityAndCollapse(tapped(this));
     }
 
-    private void receive() {
-        // Something may have started while the phone was being unlocked.
-        if (engine.receiving() || engine.transferring()) return;
-        if (engine.canReceiveUnseen()) {
-            engine.receive();
-            if (!engine.needsScreen) return;
-        }
-        ask();
+    private static Intent tapped(Context c) {
+        return new Intent(c, SwitchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
-    /** Closes Quick Settings and turns receiving on from AskActivity. */
-    void ask() {
-        Intent i = new Intent(this, AskActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 4, i, PendingIntent.FLAG_IMMUTABLE));
-        else startActivityAndCollapse(i);
+    private static PendingIntent tap(Context c) {
+        return PendingIntent.getActivity(c, 4, tapped(c), PendingIntent.FLAG_IMMUTABLE);
     }
 
     @Override
@@ -84,34 +81,41 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
 
     @Override
     public void changed() {
-        Tile t = getQsTile();
-        if (t == null) return;
-        TransferStatus.Now n = engine.now;
-        boolean plugged = engine.adapter() != null;
-        int state = engine.receiving() ? Tile.STATE_ACTIVE : plugged ? Tile.STATE_INACTIVE : Tile.STATE_UNAVAILABLE;
-        String now = n != null ? now(n) : getString(plugged ? R.string.tile_off : R.string.tile_no_adapter);
-        if (shown.equals(state + now)) return;
-        shown = state + now;
-        t.setState(state);
-        t.setLabel(getString(R.string.app_name));
-        t.setSubtitle(now);
-        t.updateTile();
+        if (!(state(engine) + text(this, engine)).equals(told)) tell();
     }
 
-    private String now(TransferStatus.Now n) {
+    private void tell() {
+        Tile t = getQsTile();
+        if (t == null) return;
+        t.setState(state(engine));
+        t.setLabel(getString(R.string.app_name));
+        t.setSubtitle(text(this, engine));
+        if (Build.VERSION.SDK_INT >= 34) t.setActivityLaunchForClick(tap(this));
+        t.updateTile();
+        told = state(engine) + text(this, engine);
+    }
+
+    /** Never unavailable, which takes no taps: Android may show this long after it was true. */
+    private static int state(Engine e) {
+        return e.receiving() ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE;
+    }
+
+    private static String text(Context c, Engine e) {
+        TransferStatus.Now n = e.now;
+        if (n == null) return c.getString(e.adapter() != null ? R.string.tile_off : R.string.tile_no_adapter);
         switch (n.phase) {
             case STARTING:
-                return getString(R.string.tile_starting);
+                return c.getString(R.string.tile_starting);
             case READY:
-                return getString(R.string.tile_on);
+                return c.getString(R.string.tile_on);
             case OFFERED:
-                return getString(R.string.tile_asked);
+                return c.getString(R.string.tile_asked);
             case MOVING:
-                return n.percent >= 0 ? getString(engine.receiving() ? R.string.tile_receiving : R.string.tile_sending, Math.min(n.percent, 100)) : n.heading;
+                return c.getString(e.receiving() ? R.string.tile_receiving : R.string.tile_sending);
             case STOPPING:
-                return getString(R.string.tile_stopping);
+                return c.getString(R.string.tile_stopping);
             default:
-                return getString(R.string.tile_busy);
+                return c.getString(R.string.tile_busy);
         }
     }
 
@@ -122,5 +126,16 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
                     if (said == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) Toast.makeText(c, R.string.tile_there, Toast.LENGTH_LONG).show();
                     else if (said >= StatusBarManager.TILE_ADD_REQUEST_ERROR_MISMATCHED_PACKAGE) Toast.makeText(c, R.string.tile_by_hand, Toast.LENGTH_LONG).show();
                 });
+    }
+
+    /**
+     * While the app isn't running: the adapter came or went, or the app was updated. Engine tells
+     * the tile how things are as it starts.
+     */
+    public static class Renew extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            Engine.get(c);
+        }
     }
 }

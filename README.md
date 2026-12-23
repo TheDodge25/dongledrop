@@ -39,10 +39,10 @@ Movies/DongleDrop, and anything else to Download/DongleDrop.
 
 In the app, `Engine` starts these programs and keeps what every window shows, `TransferStatus` reads
 their output, `TransferService` keeps a transfer going in the background, `ReceiveTile` is the
-switch in Quick Settings (`AskActivity` has Android ask what it must first), and `Saver` files what
-was received. The engine puts each request to the app as a line of output, and the app answers with a
-file (`--answers`). The app also packs `hopbench`, which measures how fast the adapter changes
-channel; it is in the menu under Test tools and log, with the engine's log.
+switch in Quick Settings (`SwitchActivity` is a tap on it), and `Saver` files what was received. The
+engine puts each request to the app as a line of output, and the app answers with a file
+(`--answers`). The app also packs `hopbench`, which measures how fast the adapter changes channel;
+it is in the menu under Test tools and log, with the engine's log.
 
 ## Building
 

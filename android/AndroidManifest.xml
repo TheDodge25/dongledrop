@@ -4,8 +4,8 @@
      (libhopbench.so, receive only). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.dongledrop"
-    android:versionCode="45"
-    android:versionName="0.13.1">
+    android:versionCode="46"
+    android:versionName="0.13.2">
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <!-- Sockets at all, even loopback ones: the receiver and the driver talk over loopback UDP. -->
@@ -67,10 +67,10 @@
             android:name=".LicencesActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
-        <!-- Asks what the Quick Settings switch needs asked. Apart from the app's own windows, which
-             it would bring up otherwise. -->
+        <!-- A tap on the Quick Settings switch. Apart from the app's own windows, which it would
+             bring up otherwise. -->
         <activity
-            android:name=".AskActivity"
+            android:name=".SwitchActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
@@ -90,7 +90,17 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
+        <receiver
+            android:name=".ReceiveTile$Renew"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+                <action android:name="android.hardware.usb.action.USB_DEVICE_DETACHED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

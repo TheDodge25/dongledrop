@@ -228,6 +228,7 @@ final class Engine {
         }, f, Context.RECEIVER_NOT_EXPORTED);
         UsbDevice d = adapter();
         rescue();
+        ReceiveTile.refresh(c, this);
         say(d == null ? "No adapter plugged in." : "Adapter: " + String.format(Locale.ROOT, "%04x:%04x", d.getVendorId(), d.getProductId()));
     }
 
@@ -248,6 +249,7 @@ final class Engine {
 
     private void changed() {
         for (Watcher w : new ArrayList<>(watchers)) w.changed();
+        ReceiveTile.refresh(c, this);
     }
 
     void say(String s) {
@@ -293,13 +295,9 @@ final class Engine {
         return current != null && current.job == Job.RECEIVE && !current.stopped;
     }
 
-    /**
-     * Whether receiving can be turned on with no screen of ours up: Android already lets the app
-     * use the adapter, and a notification can ask about what someone sends.
-     */
-    boolean canReceiveUnseen() {
-        UsbDevice d = adapter();
-        return d != null && usb.hasPermission(d) && c.getSystemService(NotificationManager.class).areNotificationsEnabled();
+    /** A notification can ask about what someone sends, with no screen of ours up. */
+    boolean canAsk() {
+        return c.getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
 
     /** Android is asking whether the app may use the adapter. */

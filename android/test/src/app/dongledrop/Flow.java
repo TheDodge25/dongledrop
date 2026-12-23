@@ -28,7 +28,6 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
-import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowToast;
@@ -62,6 +61,9 @@ public class Flow {
     /** As a new process: Engine is one per process. */
     static void forget() throws Exception {
         Field f = Engine.class.getDeclaredField("it");
+        f.setAccessible(true);
+        f.set(null, null);
+        f = ReceiveTile.class.getDeclaredField("told");
         f.setAccessible(true);
         f.set(null, null);
     }
@@ -156,137 +158,154 @@ public class Flow {
         return "printf 'saved\\t" + id + "\\t%s\\n' \"" + path + "\"\n";
     }
 
-    /** The switch in Quick Settings, which counts how often Android has to ask something. */
-    public static class Tile extends ReceiveTile {
-        int asked;
-
-        @Override
-        void ask() {
-            asked++;
-        }
-
-        String says() {
-            return getQsTile().getState() + " " + getQsTile().getSubtitle();
-        }
-    }
-
-    private Tile tile() {
-        Tile t = Robolectric.buildService(Tile.class).create().get();
+    private ReceiveTile tile() {
+        ReceiveTile t = Robolectric.buildService(ReceiveTile.class).create().get();
         t.onStartListening();
         e = Engine.get(t);
         return t;
     }
 
+    /** What the switch shows: 2 is on, 1 off. */
+    private static String says(ReceiveTile t) {
+        return t.getQsTile().getState() + " " + t.getQsTile().getSubtitle();
+    }
+
+    /** What Android does for a tap: it starts the activity that the tile named. */
+    private static SwitchActivity tap(ReceiveTile t) {
+        Intent i = Shadows.shadowOf(t.getQsTile().getActivityLaunchForClick()).getSavedIntent();
+        assertEquals(SwitchActivity.class.getName(), i.getComponent().getClassName());
+        return Robolectric.buildActivity(SwitchActivity.class, i).setup().get();
+    }
+
+    private static void allowNotifications() {
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    private static void appStayedClosed() {
+        assertNull(Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity());
+    }
+
     private static final String READY = "echo 'ready: receiving as Pixel 8 Pro on [fe80::1]:8771 into /x'\n";
 
     @Test
-    public void theTileTurnsReceivingOnAndOff() throws Exception {
-        Tile t = tile();
-        assertEquals("0 No adapter", t.says());
-        t.onClick();
+    public void theSwitchTurnsReceivingOnAndOff() throws Exception {
+        allowNotifications();
+        ReceiveTile t = tile();
+        assertEquals("1 No adapter", says(t));
+        assertTrue(tap(t).isFinishing());
+        assertEquals("Plug in the USB Wi-Fi adapter first.", ShadowToast.getTextOfLatestToast());
         assertNull(e.now);
         plug(true);
         t.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED));
-        until("plugged in", () -> t.says().equals("1 Receiving off"));
+        until("plugged in", () -> says(t).equals("1 Receiving off"));
         engine(READY + UNTIL_STOPPED);
-        t.onClick();
+        assertTrue(tap(t).isFinishing());
         assertTrue(e.receiving());
-        assertEquals("2 Starting", t.says());
-        until("ready", () -> t.says().equals("2 Ready to receive"));
-        t.onClick();
-        assertEquals("1 Stopping", t.says());
-        until("off", () -> t.says().equals("1 Receiving off"));
+        assertEquals("Receiving is turning on.", ShadowToast.getTextOfLatestToast());
+        assertEquals("2 Starting", says(t));
+        until("ready", () -> says(t).equals("2 Ready to receive"));
+        assertTrue(tap(t).isFinishing());
+        assertEquals("Receiving is off.", ShadowToast.getTextOfLatestToast());
+        assertEquals("1 Stopping", says(t));
+        until("off", () -> says(t).equals("1 Receiving off"));
         assertNull(e.now);
-        // Off, and on again before it is off.
-        t.onClick();
-        until("ready again", () -> t.says().equals("2 Ready to receive"));
-        t.onClick();
-        t.onClick();
-        assertEquals("2 Starting", t.says());
-        until("ready once more", () -> t.says().equals("2 Ready to receive"));
-        t.onClick();
-        until("off", () -> t.says().equals("1 Receiving off"));
-        assertEquals(0, t.asked);
+        // On, off, and on again before it is off.
+        tap(t);
+        until("ready again", () -> says(t).equals("2 Ready to receive"));
+        tap(t);
+        tap(t);
+        assertEquals("2 Starting", says(t));
+        until("ready once more", () -> says(t).equals("2 Ready to receive"));
+        tap(t);
+        until("off", () -> says(t).equals("1 Receiving off"));
         assertTrue(e.results.isEmpty());
-        assertNull("the app stayed closed", Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity());
+        appStayedClosed();
     }
 
-    /** A tap on the tile during a transfer, or with a question open, stops nothing. */
+    /** Between its turns Android isn't connected, and hears of a change once it is again. */
     @Test
-    public void theTileNeverCutsATransferShort() throws Exception {
+    public void theSwitchIsRightAfterAChangeItMissed() throws Exception {
         plug(true);
-        Tile t = tile();
+        ReceiveTile t = tile();
+        t.onStopListening();
+        engine(READY + UNTIL_STOPPED);
+        e.receive();
+        until("ready", () -> in(TransferStatus.Phase.READY));
+        assertEquals("1 Receiving off", says(t));
+        t.onStartListening();
+        assertEquals("2 Ready to receive", says(t));
+        e.stop();
+        until("off", () -> says(t).equals("1 Receiving off"));
+    }
+
+    /** A tap during a transfer, or with a question open, stops nothing. */
+    @Test
+    public void theSwitchNeverCutsATransferShort() throws Exception {
+        allowNotifications();
+        plug(true);
+        ReceiveTile t = tile();
         engine(READY + request(1, "0.01", "", "a.txt") + "while [ ! -e \"$answers/accept-1\" ]; do sleep 0.05; done\necho 'accepted 1'\n"
                 + "echo 'receiving 1: 40% (0.01 MB) at 0.1 s'\n" + UNTIL_STOPPED);
-        t.onClick();
-        until("asked", () -> t.says().equals("2 Accept or decline?"));
+        tap(t);
+        until("asked", () -> says(t).equals("2 Accept or decline?"));
         assertNotNull("a notification asks", Shadows.shadowOf(t.getSystemService(NotificationManager.class)).getNotification(2));
-        t.onClick();
+        assertTrue(tap(t).isFinishing());
         e.answer("1", true);
-        until("receiving", () -> t.says().equals("2 Receiving 40%"));
-        t.onClick();
-        assertEquals("2 Receiving 40%", t.says());
+        until("receiving", () -> says(t).equals("2 Receiving a file"));
+        assertTrue(tap(t).isFinishing());
         assertTrue(ShadowToast.getTextOfLatestToast().startsWith("A transfer is running."));
+        assertEquals("2 Receiving a file", says(t));
         assertTrue(in(TransferStatus.Phase.MOVING));
         e.stop();
         until("stopped", () -> e.now == null);
+        appStayedClosed();
     }
 
     /** A search for a device to send to gives way: the tap is for receiving. */
     @Test
     @Config(shadows = NoSocket.class)
-    public void theTileTakesOverFromASearch() throws Exception {
+    public void theSwitchTakesOverFromASearch() throws Exception {
+        allowNotifications();
         plug(true);
-        Tile t = tile();
+        ReceiveTile t = tile();
         File photo = new File(lib, "photo.jpg");
         Files.writeString(photo.toPath(), "hello");
         engine("echo 'to send: photo.jpg (0.01 MB)'\necho 'looking for receivers (300 s)'\n" + UNTIL_STOPPED);
         e.send(Collections.singletonList(Uri.fromFile(photo)));
         until("looking", () -> in(TransferStatus.Phase.LOOKING));
-        assertEquals("1 Adapter in use", t.says());
+        assertEquals("1 Adapter in use", says(t));
         engine(READY + UNTIL_STOPPED);
-        t.onClick();
-        until("ready", () -> t.says().equals("2 Ready to receive"));
-        t.onClick();
+        tap(t);
+        until("ready", () -> says(t).equals("2 Ready to receive"));
+        tap(t);
         until("off", () -> e.now == null);
     }
 
     /** Where Android must ask something first, only its question shows, not the app. */
     @Test
-    public void theTileHasAndroidAskFirst() throws Exception {
+    public void theSwitchHasAndroidAskFirst() throws Exception {
         plug(false);
-        Tile t = tile();
+        ReceiveTile t = tile();
         engine(READY + UNTIL_STOPPED);
-        t.onClick();
-        assertEquals(1, t.asked);
-        assertNull("not before the question", e.now);
-
         Application app = RuntimeEnvironment.getApplication();
-        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
-        ActivityController<AskActivity> ask = Robolectric.buildActivity(AskActivity.class).setup();
+        SwitchActivity ask = tap(t);
+        assertFalse("stays while Android asks about notifications", ask.isFinishing());
+        assertNull("not before that is answered", e.now);
+        allowNotifications();
+        ask.onRequestPermissionsResult(1, new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, new int[]{0});
         assertTrue(e.awaitingAccess());
-        assertFalse("stays while Android asks", ask.get().isFinishing());
+        assertFalse("stays while Android asks about the adapter", ask.isFinishing());
         plug(true);
         app.sendBroadcast(new Intent("app.dongledrop.USB_PERMISSION").setPackage(app.getPackageName())
                 .putExtra(UsbManager.EXTRA_DEVICE, adapter).putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true));
-        until("ready", () -> t.says().equals("2 Ready to receive"));
-        assertTrue(ask.get().isFinishing());
-        assertNull("the app stayed closed", Shadows.shadowOf(app).getNextStartedActivity());
-        t.onClick();
+        until("ready", () -> says(t).equals("2 Ready to receive"));
+        assertTrue(ask.isFinishing());
+        tap(t);
         until("off", () -> e.now == null);
-        // Allowed now: the next tap asks nothing.
-        t.onClick();
-        assertEquals(1, t.asked);
-        assertTrue(e.receiving());
-        t.onClick();
-        until("off again", () -> e.now == null);
 
         // With notifications off it still turns on, and says where to accept.
         Shadows.shadowOf(app.getSystemService(NotificationManager.class)).setNotificationsEnabled(false);
-        t.onClick();
-        assertEquals(2, t.asked);
-        ask = Robolectric.buildActivity(AskActivity.class).setup();
-        assertTrue(ask.get().isFinishing());
+        assertTrue(tap(t).isFinishing());
         assertTrue(e.receiving());
         assertTrue(ShadowToast.getTextOfLatestToast().startsWith("Receiving is on."));
         e.stop();
