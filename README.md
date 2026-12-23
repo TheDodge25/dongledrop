@@ -17,6 +17,7 @@ Movies/DongleDrop, and anything else to Download/DongleDrop.
 - To receive, the Apple device sends with AirDrop as usual. To send, it needs AirDrop set to
   "Everyone for 10 Minutes".
 - The app needs Android 13 or later, on a 64-bit Arm phone.
+- A single file to send can be up to 8.5 GB, which is what AirDrop's archive format holds.
 
 ## How it works
 
@@ -77,7 +78,12 @@ android/test/run.sh
 The last one runs the Android app on the computer, with a stand-in for the engine, and draws every
 state of its screen into `android/out/screens`.
 
-`crates/wirdrop/tests/loopback.rs` needs IPv6 on the machine.
+`crates/wirdrop/tests/loopback.rs` needs IPv6 on the machine. A transfer of more than 4 GB runs only
+when asked for, as it writes 10 GB:
+
+```sh
+cargo test --release -p wirdrop --test transfer -- --ignored
+```
 
 ## Security
 
@@ -94,7 +100,8 @@ AirDrop takes data from anyone in range, so these are treated as hostile:
   shared storage.
 
 AirDrop in "Everyone" mode has no way to prove who a sender is: a device can call itself anything.
-Accept only what you expect.
+Accept only what you expect. A device whose requests weren't accepted 5 times in 5 minutes has to
+wait before the app asks about it again, though one that changes its address can get around that.
 
 `cargo audit` checks the libraries for known vulnerabilities:
 

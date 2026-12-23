@@ -95,6 +95,7 @@ public class Shots {
         for (String l : new String[]{"$ libwirdrop.so receive --fd-stdin", "ready: receiving as Pixel 8 Pro", "exit 0"}) e.say(l);
         ShadowLooper.idleMainLooper();
         shot(Robolectric.buildActivity(ToolsActivity.class).create().start().resume().visible().get(), "9-tools" + kind);
+        shot(Robolectric.buildActivity(LicencesActivity.class).create().start().resume().visible().get(), "9b-licences" + kind);
     }
 
     private TransferStatus status(boolean sending) {

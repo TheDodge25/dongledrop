@@ -3,7 +3,9 @@
      or sending (libwirdrop.so, which starts the adapter's driver libusbfwd.so), or a test
      (libhopbench.so, receive only). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.dongledrop">
+    package="app.dongledrop"
+    android:versionCode="42"
+    android:versionName="0.12.0">
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <!-- Sockets at all, even loopback ones: the receiver and the driver talk over loopback UDP. -->
@@ -54,6 +56,10 @@
         </activity>
         <activity
             android:name=".ToolsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
+        <activity
+            android:name=".LicencesActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
         <service

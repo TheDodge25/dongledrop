@@ -21,14 +21,16 @@ if [ ! -f "$work/lib/.done" ]; then
     touch "$work/lib/.done"
 fi
 
-rm -rf "$work/classes" "$work/gen" "$app/out/screens"
-mkdir -p "$work/classes/com/android/tools" "$work/gen" "$app/out/screens"
+rm -rf "$work/classes" "$work/gen" "$work/assets" "$app/out/screens"
+mkdir -p "$work/classes/com/android/tools" "$work/gen" "$work/assets" "$app/out/screens"
+sh "$app/licences.sh" "$work/assets/licences.txt"
 "$BUILD_TOOLS/aapt2" compile --dir "$app/res" -o "$work/res.zip"
-"$BUILD_TOOLS/aapt2" link -o "$work/app.apk" -I "$ANDROID_JAR" --manifest "$app/AndroidManifest.xml" \
+"$BUILD_TOOLS/aapt2" link -o "$work/app.apk" -I "$ANDROID_JAR" --manifest "$app/AndroidManifest.xml" -A "$work/assets" \
     --min-sdk-version 33 --target-sdk-version 37 --java "$work/gen" "$work/res.zip"
 cat > "$work/classes/com/android/tools/test_config.properties" <<EOF
 android_merged_manifest=$app/AndroidManifest.xml
 android_resource_apk=$work/app.apk
+android_merged_assets=$work/assets
 android_custom_package=app.dongledrop
 EOF
 cp="$work/classes:$(find "$work/lib" -name '*.jar' | sort | tr '\n' ':')$ANDROID_JAR"

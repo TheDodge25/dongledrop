@@ -634,7 +634,7 @@ fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
 /// A file the odc archive can hold.
 fn fits(what: &str, meta: &std::fs::Metadata) -> io::Result<()> {
     if meta.len() > cpio::ODC_MAX_SIZE {
-        return Err(invalid(format!("{what} is too large for an archive")));
+        return Err(invalid(format!("{what} is too large: AirDrop's archive holds files up to 8.5 GB")));
     }
     Ok(())
 }

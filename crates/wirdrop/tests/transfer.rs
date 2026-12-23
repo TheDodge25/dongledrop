@@ -19,15 +19,20 @@ const LONG: Duration = Duration::from_secs(60);
 /// Packets moved each way per millisecond: about 11 MB/s.
 const PER_MS: usize = 8;
 
-/// Joins the two stacks, and counts the octets that reached `b`.
-async fn wire(mut a: UserNetif, mut b: UserNetif, arrived: Arc<AtomicU64>) {
+/// Joins the two stacks, moving `per_ms` packets each way per millisecond, and counts the octets
+/// that reached `b`. One data packet in `lose_every` is lost on the way (0: none).
+async fn wire(mut a: UserNetif, mut b: UserNetif, per_ms: usize, lose_every: u64, arrived: Arc<AtomicU64>) {
     let mut tick = tokio::time::interval(Duration::from_millis(1));
+    let mut data = 0u64;
     loop {
         tick.tick().await;
-        for _ in 0..PER_MS {
+        for _ in 0..per_ms {
             if let Some(p) = a.try_recv() {
-                arrived.fetch_add(p.data.len() as u64, Relaxed);
-                b.deliver(p);
+                data += u64::from(p.data.len() > 1000);
+                if lose_every == 0 || p.data.len() <= 1000 || !data.is_multiple_of(lose_every) {
+                    arrived.fetch_add(p.data.len() as u64, Relaxed);
+                    b.deliver(p);
+                }
             }
             if let Some(p) = b.try_recv() {
                 a.deliver(p);
@@ -72,12 +77,12 @@ struct Ends {
     _receiving: airdrop::Receiving,
 }
 
-/// A receiver that saves to `scratch`/in, and a sender that has found it.
-async fn ends(scratch: &Scratch, n: u8) -> Ends {
+/// A receiver that saves to `scratch`/in, and a sender that has found it, over a [wire].
+async fn ends(scratch: &Scratch, n: u8, per_ms: usize, lose_every: u64) -> Ends {
     let (net_a, addr_a, netif_a) = wirdrop::usernet::start([2, 0, 0, 0, n, 0x0a], 1450, true);
     let (net_b, addr_b, netif_b) = wirdrop::usernet::start([2, 0, 0, 0, n, 0x0b], 1450, true);
     let arrived = Arc::new(AtomicU64::new(0));
-    tokio::spawn(wire(netif_a, netif_b, arrived.clone()));
+    tokio::spawn(wire(netif_a, netif_b, per_ms, lose_every, arrived.clone()));
     let a = Interface {
         index: 0,
         addr: addr_a,
@@ -131,7 +136,7 @@ fn noise(len: usize) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_accepted_file_arrives_and_progress_shows_only_what_arrived() {
     let scratch = Scratch::new("accepted");
-    let mut ends = ends(&scratch, 1).await;
+    let mut ends = ends(&scratch, 1, PER_MS, 0).await;
     let data = noise(12_000_000);
     let source = scratch.0.join("video.bin");
     std::fs::write(&source, &data).unwrap();
@@ -184,7 +189,7 @@ async fn an_accepted_file_arrives_and_progress_shows_only_what_arrived() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declined_file_leaves_nothing() {
     let scratch = Scratch::new("declined");
-    let mut ends = ends(&scratch, 2).await;
+    let mut ends = ends(&scratch, 2, PER_MS, 0).await;
     let source = scratch.0.join("photo.bin");
     std::fs::write(&source, noise(3_000_000)).unwrap();
     let (sender, target) = (ends.discovery.sender(), ends.target.clone());
@@ -200,4 +205,50 @@ async fn a_declined_file_leaves_nothing() {
     .unwrap();
     assert_eq!(timeout(LONG, send).await.unwrap().unwrap().unwrap(), Outcome::Declined);
     assert!(files(&scratch.0.join("in")).is_empty());
+}
+
+/// More than 4 GB: sizes past 32 bits, and TCP's sequence numbers start over on the way, with
+/// losses to mend all along. It writes 10 GB and takes minutes:
+/// `cargo test --release -p wirdrop --test transfer -- --ignored`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "writes 10 GB"]
+async fn a_file_of_more_than_4_gb_arrives() {
+    use std::io::{Read, Write};
+    const BLOCK: usize = 1 << 20;
+    const BLOCKS: u64 = 4500;
+    let scratch = Scratch::new("large");
+    let mut ends = ends(&scratch, 3, 100, 2000).await;
+    let source = scratch.0.join("film.bin");
+    // The same noise in every block, but for its number: gzip looks back 32 KB, so it stays noise.
+    let mut block = noise(BLOCK);
+    {
+        let mut out = std::fs::File::create(&source).unwrap();
+        for n in 0..BLOCKS {
+            block[..8].copy_from_slice(&n.to_le_bytes());
+            out.write_all(&block).unwrap();
+        }
+    }
+    let (sender, target) = (ends.discovery.sender(), ends.target.clone());
+    let start = std::time::Instant::now();
+    let send = tokio::spawn(async move { sender.send(&target, &Payload::Files(vec![source]), None).await });
+    let paths = loop {
+        match timeout(LONG, ends.events.recv()).await.expect("stalled").unwrap() {
+            ReceiverEvent::Request(request) => request.accept(),
+            ReceiverEvent::Received { paths, .. } => break paths,
+            ReceiverEvent::Failed { reason, .. } => panic!("{reason}"),
+            _ => {}
+        }
+    };
+    let (gb, secs) = (BLOCKS as f64 * BLOCK as f64 / 1e9, start.elapsed().as_secs_f64());
+    eprintln!("{gb:.2} GB in {secs:.0} s, {:.0} MB/s", gb * 1e3 / secs);
+    assert_eq!(timeout(LONG, send).await.unwrap().unwrap().unwrap(), Outcome::Delivered);
+    assert!(ends.arrived.load(Relaxed) > u64::from(u32::MAX), "it was compressed");
+    let mut saved = std::fs::File::open(&paths[0]).unwrap();
+    assert_eq!(saved.metadata().unwrap().len(), BLOCKS * BLOCK as u64);
+    let mut got = vec![0; BLOCK];
+    for n in 0..BLOCKS {
+        saved.read_exact(&mut got).unwrap();
+        block[..8].copy_from_slice(&n.to_le_bytes());
+        assert!(got == block, "block {n} arrived changed");
+    }
 }

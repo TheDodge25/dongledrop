@@ -29,6 +29,7 @@ final class TransferStatus {
     private static final Pattern RECEIVING = Pattern.compile("^receiving ([0-9]+): ([0-9]+)% \\(([0-9.]+) MB\\) at ([0-9.]+) s$");
     private static final Pattern RECEIVED = Pattern.compile("^received ([0-9]+): ([0-9]+) file\\(s\\), ([0-9.]+) MB in ([0-9.]+) s .*$");
     private static final Pattern FAILED = Pattern.compile("^failed ([0-9]+): (.*)$");
+    private static final Pattern IGNORED = Pattern.compile("^ignored [0-9]+: (.*)$");
     private static final Pattern WITHDRAWN = Pattern.compile("^withdrawn ([0-9]+)$");
 
     enum Phase {
@@ -121,6 +122,8 @@ final class TransferStatus {
     /** Receiving: the name Apple devices see; the requests under way, by the engine's ID. */
     private String visibleAs = "this phone";
     private final Map<String, Incoming> incoming = new LinkedHashMap<>();
+    /** Whose request was declined without asking, last. */
+    private String ignored;
     /** The last "received" line, whose paths are still to come, one to a line. */
     private Result received;
     private int pathsLeft;
@@ -142,7 +145,7 @@ final class TransferStatus {
             links = f[2].equals("links");
             int count = Integer.parseInt(f[3]);
             mb = Double.parseDouble(f[4]);
-            sender = f[6].isBlank() ? "An Apple device" : shorten(f[6].trim(), 40);
+            sender = name(f[6]);
             String names = shorten(f[8], 80);
             files = count == 1 ? names : count + (links ? " links: " : " files: ") + names;
             String detail = names + (count > 5 ? ", ..." : "") + (links ? "" : "\n" + mb(mb));
@@ -275,6 +278,7 @@ final class TransferStatus {
             Incoming in = incoming.get(m.group(1));
             if (in == null) return;
             in.accepted();
+            ignored = null;
             ready();
         } else if ((m = DECLINED.matcher(line)).matches()) {
             incoming.remove(m.group(1));
@@ -303,6 +307,12 @@ final class TransferStatus {
             sink.result(Result.failed("Receiving" + (in != null ? " from " + in.sender : "") + " failed",
                     sentence(m.group(2)) + "\nThe other device can send it again.", Again.NO));
             ready();
+        } else if ((m = IGNORED.matcher(line)).matches()) {
+            // Said once, or this would be the nuisance.
+            if (m.group(1).equals(ignored)) return;
+            ignored = m.group(1);
+            sink.result(Result.failed(name(ignored) + " keeps asking",
+                    "5 of its requests weren't accepted, so new ones are declined for a few minutes.", Again.NO));
         } else if ((m = WITHDRAWN.matcher(line)).matches()) {
             Incoming in = incoming.remove(m.group(1));
             // Worth knowing if it came while nobody looked. (An accepted one ends so when its
@@ -362,6 +372,10 @@ final class TransferStatus {
 
     private static String num(double mb) {
         return String.format(Locale.ROOT, mb < 10 ? "%.1f" : "%.0f", mb);
+    }
+
+    private static String name(String sender) {
+        return sender.isBlank() ? "An Apple device" : shorten(sender.trim(), 40);
     }
 
     private static String shorten(String s, int most) {

@@ -34,7 +34,7 @@ import java.util.List;
  * same transfer.
  *
  * Files to send are chosen here or shared to the app from any other. Test options, the hop tests
- * and the log are in ToolsActivity, behind the menu.
+ * and the log are in ToolsActivity, and the licences in LicencesActivity, behind the menu.
  */
 public class MainActivity extends Activity implements Engine.Watcher {
     private static final int PICK_FILES = 1;
@@ -135,11 +135,8 @@ public class MainActivity extends Activity implements Engine.Watcher {
 
     private void menu(View at) {
         PopupMenu m = new PopupMenu(this, at);
-        m.getMenu().add(R.string.tools);
-        m.setOnMenuItemClickListener(i -> {
-            startActivity(new Intent(this, ToolsActivity.class));
-            return true;
-        });
+        m.getMenu().add(R.string.tools).setIntent(new Intent(this, ToolsActivity.class));
+        m.getMenu().add(R.string.licences).setIntent(new Intent(this, LicencesActivity.class));
         m.show();
     }
 

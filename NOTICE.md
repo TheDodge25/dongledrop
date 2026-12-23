@@ -15,4 +15,5 @@ What was changed in each vendored library is in its `README.md` or `NOTICE.md`. 
 libraries come from crates.io under their own licences; `Cargo.lock` lists them.
 
 Anyone who passes on the app itself must pass on these notices with it (the BSD-3-Clause and
-firmware licences ask for it in binary form too).
+firmware licences ask for it in binary form too). `android/licences.sh` puts them all in the app,
+which shows them under Version and licences in its menu.

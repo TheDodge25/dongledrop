@@ -377,6 +377,34 @@ fn clear_answers(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Times a device can be declined, or left without an answer, in [LATELY].
+const REFUSALS: usize = 5;
+const LATELY: Duration = Duration::from_secs(5 * 60);
+
+/// Who was refused lately. Each request rings the phone and takes over the screen, so a device that
+/// keeps asking has to wait once it was refused [REFUSALS] times in [LATELY]. It goes by the
+/// device's address on the link, which a device can change: this stops a nuisance, not an attack.
+#[derive(Default)]
+struct Refused(std::collections::HashMap<std::net::Ipv6Addr, Vec<Instant>>);
+
+impl Refused {
+    fn add(&mut self, peer: std::net::Ipv6Addr, now: Instant) {
+        self.0.entry(peer).or_default().push(now);
+    }
+
+    fn forget(&mut self, peer: std::net::Ipv6Addr) {
+        self.0.remove(&peer);
+    }
+
+    fn must_wait(&mut self, peer: std::net::Ipv6Addr, now: Instant) -> bool {
+        self.0.retain(|_, times| {
+            times.retain(|&t| now.duration_since(t) < LATELY);
+            !times.is_empty()
+        });
+        self.0.get(&peer).is_some_and(|times| times.len() >= REFUSALS)
+    }
+}
+
 async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Profile) -> io::Result<()> {
     if let Some(dir) = &args.answers {
         clear_answers(dir)?;
@@ -392,6 +420,7 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
     let mut transfers = std::collections::HashMap::new();
     // Requests the app hasn't answered yet, by ID, with their sizes.
     let mut pending: std::collections::BTreeMap<u64, (Request, u64)> = Default::default();
+    let mut refused = Refused::default();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut answers = tokio::time::interval(ANSWERS_EVERY);
     answers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -400,6 +429,11 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
             event = events.recv() => match event {
                 None => break,
                 Some(ReceiverEvent::Request(request)) => {
+                    if !args.accept_all && refused.must_wait(*request.peer.ip(), Instant::now()) {
+                        say!("ignored {}: {}", request.id, request.ask.sender_computer_name);
+                        request.decline();
+                        continue;
+                    }
                     let (.., total) = offer_summary(&request.ask.offer);
                     say!("{}", request_line(request.id, &request.ask, no_room(&args.save, total)));
                     if args.accept_all {
@@ -441,7 +475,9 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
                     }
                 }
                 Some(ReceiverEvent::Withdrawn { id }) => {
-                    pending.remove(&id);
+                    if let Some((request, _)) = pending.remove(&id) {
+                        refused.add(*request.peer.ip(), Instant::now());
+                    }
                     transfers.remove(&id);
                     println!("withdrawn {id}");
                 }
@@ -462,8 +498,10 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
                 for (id, yes) in ready {
                     let Some((request, total)) = pending.remove(&id) else { continue };
                     if yes {
+                        refused.forget(*request.peer.ip());
                         accept(args, &mut transfers, request, total);
                     } else {
+                        refused.add(*request.peer.ip(), Instant::now());
                         request.decline();
                         println!("declined {id}");
                     }
@@ -704,6 +742,28 @@ mod tests {
         std::fs::write(dir.join("decline-2"), "").unwrap();
         assert_eq!(answered(&dir, 2), Some(false));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_device_refused_again_and_again_has_to_wait() {
+        let (nuisance, other) = ("fe80::1".parse().unwrap(), "fe80::2".parse().unwrap());
+        let (start, mut refused) = (Instant::now(), Refused::default());
+        let at = |s| start + Duration::from_secs(s);
+        for n in 0..REFUSALS as u64 {
+            assert!(!refused.must_wait(nuisance, at(n)), "after {n}");
+            refused.add(nuisance, at(n));
+        }
+        assert!(refused.must_wait(nuisance, at(10)));
+        assert!(!refused.must_wait(other, at(10)));
+        // One at a time as each refusal gets old, then none is left.
+        assert!(!refused.must_wait(nuisance, at(LATELY.as_secs())));
+        refused.add(nuisance, at(LATELY.as_secs()));
+        assert!(refused.must_wait(nuisance, at(LATELY.as_secs())));
+        assert!(!refused.must_wait(other, at(3 * LATELY.as_secs())) && refused.0.is_empty());
+        // Accepting something of theirs starts them afresh.
+        (0..REFUSALS).for_each(|_| refused.add(nuisance, start));
+        refused.forget(nuisance);
+        assert!(!refused.must_wait(nuisance, start));
     }
 
     #[test]

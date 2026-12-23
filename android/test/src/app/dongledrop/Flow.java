@@ -17,6 +17,9 @@ import android.content.Intent;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
+import android.widget.ListAdapter;
+import android.widget.ListView;
+import android.widget.TextView;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -192,6 +195,40 @@ public class Flow {
         assertNull(e.answered);
         e.stop();
         until("stopped", () -> e.now == null);
+    }
+
+    /** Said once for all the requests the engine declines by itself. */
+    @Test
+    public void aDeviceThatKeepsAskingIsNamedOnce() throws Exception {
+        plug(true);
+        open();
+        engine("echo 'ready: receiving as Pixel 8 Pro on [fe80::1]:8771 into /x'\n"
+                + "echo 'ignored 6: iPad'\necho 'ignored 7: iPad'\n" + request(8, "0.01", "", "a.txt") + UNTIL_STOPPED);
+        e.receive();
+        until("asked", () -> in(TransferStatus.Phase.OFFERED));
+        assertEquals(1, e.results.size());
+        assertEquals("iPad keeps asking", last().what);
+        e.stop();
+        until("stopped", () -> e.now == null);
+    }
+
+    /** Everything the app is built from, each with its text, and laid out for a narrow screen. */
+    @Test
+    public void showsTheLicences() {
+        LicencesActivity l = Robolectric.buildActivity(LicencesActivity.class).create().start().resume().visible().get();
+        ListAdapter all = ((ListView) l.findViewById(R.id.list)).getAdapter();
+        TextView version = l.findViewById(R.id.text);
+        assertTrue(version.getText().toString(), version.getText().toString().matches("DongleDrop [0-9.]+\n(?s).*"));
+        StringBuilder titles = new StringBuilder();
+        for (int i = 1; i < all.getCount(); i++) {
+            String[] s = all.getItem(i).toString().split("\n", 2);
+            assertTrue(s[0], s[1].length() > 400);
+            titles.append(s[0]).append('\n');
+        }
+        for (String name : new String[]{"WirDrop", "rtw88", "Realtek firmware", "owly", "smoltcp", "tokio-smoltcp", "Rust standard", "ring", "rustls"}) {
+            assertTrue(name, titles.toString().contains(name));
+        }
+        assertEquals("One line.\n\n* a point\n* another point\n\nCopyright", LicencesActivity.flow("\n# One\nline.\n\n* a\n  point\n* another\n  point\n\nCopyright\n"));
     }
 
     /** Only files the engine received are moved to where every app sees them. */

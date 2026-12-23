@@ -253,6 +253,8 @@ pub fn receiver_config(identity: &Identity, profile: &Profile, seat: &Seat) -> R
     // iOS는 압축 묶음을 다 보낸 뒤에도 연결을 열어 둘 수 있다: 묶음이 끝나는 곳에서 받기를 끝낸다.
     config.allow_dvzip_archive_boundary = true;
     config.ask_timeout = ASK_TIMEOUT;
+    // The free space is the limit (KEEP_FREE), not owly's 16 GB.
+    config.limits.extract.max_total = u64::MAX;
     // Apple ID가 없으면 아무도 모르는 계정: 누구에게나 이름만 알려 준다.
     config.account = identity.account().cloned().unwrap_or_default();
     config.household = if seat.household.is_empty() {

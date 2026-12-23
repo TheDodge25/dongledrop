@@ -3,6 +3,8 @@
     <string name="app_name">DongleDrop</string>
     <string name="more">More options</string>
     <string name="tools">Test tools and log</string>
+    <string name="licences">Version and licences</string>
+    <string name="version">DongleDrop %1$s\n\nIt is built from the work of many people. These are the licences it comes under.</string>
     <string name="adapter_on">USB adapter connected</string>
     <string name="adapter_off">Plug in the USB Wi-Fi adapter to start</string>
     <string name="send">Send</string>

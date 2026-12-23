@@ -9,8 +9,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 out="$here/out"
 : "${ANDROID_NDK:?set ANDROID_NDK}" "${BUILD_TOOLS:?set BUILD_TOOLS}" "${ANDROID_JAR:?set ANDROID_JAR}"
-rm -rf "$out/stage" "$out/classes" "$out/gen"
-mkdir -p "$out/stage/lib/arm64-v8a" "$out/classes" "$out/gen"
+rm -rf "$out/stage" "$out/classes" "$out/gen" "$out/assets"
+mkdir -p "$out/stage/lib/arm64-v8a" "$out/classes" "$out/gen" "$out/assets"
 
 ndk_bin="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk_bin/aarch64-linux-android31-clang"
@@ -27,9 +27,10 @@ for pair in hopbench:libhopbench.so usbfwd:libusbfwd.so examples/wirdrop-cli:lib
     "$ndk_bin/llvm-strip" -o "$out/stage/lib/arm64-v8a/${pair#*:}" "$rel/${pair%%:*}"
 done
 
+sh "$here/licences.sh" "$out/assets/licences.txt"
 "$BUILD_TOOLS/aapt2" compile --dir "$here/res" -o "$out/res.zip"
-"$BUILD_TOOLS/aapt2" link -o "$out/base.apk" -I "$ANDROID_JAR" --manifest "$here/AndroidManifest.xml" \
-    --min-sdk-version 33 --target-sdk-version 37 --version-code 41 --version-name 0.11.0 \
+"$BUILD_TOOLS/aapt2" link -o "$out/base.apk" -I "$ANDROID_JAR" --manifest "$here/AndroidManifest.xml" -A "$out/assets" \
+    --min-sdk-version 33 --target-sdk-version 37 \
     --java "$out/gen" "$out/res.zip"
 javac --release 17 -nowarn -classpath "$ANDROID_JAR" -d "$out/classes" \
     $(find "$here/src" "$out/gen" -name '*.java')
