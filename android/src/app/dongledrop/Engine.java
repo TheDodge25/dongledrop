@@ -87,6 +87,8 @@ final class Engine {
     private static final int APPLE = 0x004c;
     private static final int LOG_LINES = 400;
     private static final int RESULTS = 20;
+    /** What the engine is still writing, in the folder of received files. */
+    private static final String STAGING = ".owly-staging-";
     /** Log files kept, the newest. */
     private static final int LOG_FILES = 30;
     /** A stopped engine ends within seconds (5 s at most for its shutdown); then it is killed. */
@@ -224,6 +226,7 @@ final class Engine {
             }
         }, f, Context.RECEIVER_NOT_EXPORTED);
         UsbDevice d = adapter();
+        rescue();
         say(d == null ? "No adapter plugged in." : "Adapter: " + String.format(Locale.ROOT, "%04x:%04x", d.getVendorId(), d.getProductId()));
     }
 
@@ -433,6 +436,7 @@ final class Engine {
     private void ended(Run r) {
         TransferService.stop(c, r.service);
         if (r.sending()) stopWake();
+        if (r.job == Job.RECEIVE) rescue();
         if (current != r) return;
         TransferService.offer(c, null);
         current = null;
@@ -493,6 +497,31 @@ final class Engine {
                 results.remove(s);
                 show(s);
             });
+        });
+    }
+
+    /**
+     * Saves what an earlier run received and didn't save: the app was closed, or there was no room.
+     * What is being saved now is gone from here by its turn.
+     */
+    private void rescue() {
+        File[] left = savedTo().listFiles((d, n) -> !n.startsWith(STAGING));
+        if (left == null || left.length == 0) return;
+        saves.execute(() -> {
+            List<Saver.Saved> files = new ArrayList<>();
+            for (File f : left) {
+                try {
+                    if (f.exists() && inside(savedTo(), f.getPath())) files.addAll(Saver.save(c, f));
+                } catch (Exception e) {
+                    say("error: saving " + f + ": " + e);
+                }
+            }
+            if (files.isEmpty()) return;
+            String what = files.size() == 1 ? files.get(0).name : files.size() + " files";
+            Shown s = new Shown(new TransferStatus.Result(true, "Saved from an earlier transfer",
+                    what + "\nSaved in " + files.get(0).folder, TransferStatus.Again.NO, Collections.emptyList()));
+            s.files = files;
+            ui.post(() -> show(s));
         });
     }
 
@@ -591,7 +620,7 @@ final class Engine {
             Arrays.sort(logs, (a, b) -> stamp(b).compareTo(stamp(a)));
             for (int k = LOG_FILES - 1; k < logs.length; k++) logs[k].delete();
         }
-        File[] left = savedTo().listFiles((d, n) -> n.startsWith(".owly-staging-"));
+        File[] left = savedTo().listFiles((d, n) -> n.startsWith(STAGING));
         if (left != null) for (File f : left) delete(f);
     }
 

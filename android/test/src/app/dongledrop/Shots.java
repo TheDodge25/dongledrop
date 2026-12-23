@@ -85,7 +85,7 @@ public class Shots {
         shot(a, "7b-no-room" + kind);
         say(s, "declined 2", "receiving 1: 20% (9.20 MB) at 1.2 s", "receiving 1: 62% (28.50 MB) at 3.3 s");
         shot(a, "7c-receiving" + kind);
-        say(s, "received 1: 1 file(s), 46.03 MB in 5.3 s (69.5 Mbit/s)", "  /x/Garden.mp4");
+        say(s, "saved\t1\t/x/Garden.mp4", "received 1: 1 file(s), 46.03 MB in 5.3 s (69.5 Mbit/s)");
         Engine.Shown r = e.results.peek();
         r.detail += "\nSaved in Movies/DongleDrop";
         r.files = Collections.singletonList(new Saver.Saved(Uri.parse("content://x/1"), "Garden.mp4", "video/mp4", "Movies/DongleDrop"));

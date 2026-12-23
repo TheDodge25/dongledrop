@@ -1,8 +1,11 @@
 package app.dongledrop;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -124,9 +127,8 @@ final class TransferStatus {
     private final Map<String, Incoming> incoming = new LinkedHashMap<>();
     /** Whose request was declined without asking, last. */
     private String ignored;
-    /** The last "received" line, whose paths are still to come, one to a line. */
-    private Result received;
-    private int pathsLeft;
+    /** Where the files of a request are, by its ID: said before "received". */
+    private final Map<String, List<String>> saved = new HashMap<>();
     /** A result already said how the transfer ended (or failed). */
     private boolean told;
 
@@ -198,7 +200,6 @@ final class TransferStatus {
 
     /** The engine has ended with this exit code. */
     void end(int code) {
-        flushReceived();
         if (code != 0 && !told) sink.result(broken("The transfer engine quit (exit " + code + "). The log says more."));
     }
 
@@ -260,12 +261,6 @@ final class TransferStatus {
 
     private void receiveLine(String line) {
         Matcher m;
-        if (received != null && line.startsWith("  ")) {
-            received.paths.add(line.substring(2));
-            if (--pathsLeft == 0) flushReceived();
-            return;
-        }
-        flushReceived();
         if ((m = READY.matcher(line)).matches()) {
             visibleAs = m.group(1);
             ready();
@@ -274,6 +269,9 @@ final class TransferStatus {
             if (f.length != 9) return;
             incoming.put(f[1], new Incoming(f));
             ready();
+        } else if (line.startsWith("saved\t")) {
+            String[] f = line.split("\t", 3);
+            if (f.length == 3) saved.computeIfAbsent(f[1], id -> new ArrayList<>()).add(path(f[2]));
         } else if ((m = ACCEPTED_REQUEST.matcher(line)).matches()) {
             Incoming in = incoming.get(m.group(1));
             if (in == null) return;
@@ -296,11 +294,10 @@ final class TransferStatus {
             ready();
         } else if ((m = RECEIVED.matcher(line)).matches()) {
             Incoming in = incoming.remove(m.group(1));
-            pathsLeft = Integer.parseInt(m.group(2));
-            received = new Result(true, "Received" + (in != null ? " from " + in.sender : ""),
-                    (in != null ? in.files : pathsLeft + " files") + "\n" + mb(Double.parseDouble(m.group(3))) + " in " + m.group(4) + " s",
-                    Again.NO, new ArrayList<>());
-            if (pathsLeft == 0) flushReceived();
+            List<String> paths = saved.remove(m.group(1));
+            sink.result(new Result(true, "Received" + (in != null ? " from " + in.sender : ""),
+                    (in != null ? in.files : m.group(2) + " files") + "\n" + mb(Double.parseDouble(m.group(3))) + " in " + m.group(4) + " s",
+                    Again.NO, paths != null ? paths : Collections.emptyList()));
             ready();
         } else if ((m = FAILED.matcher(line)).matches()) {
             Incoming in = incoming.remove(m.group(1));
@@ -324,11 +321,9 @@ final class TransferStatus {
         }
     }
 
-    private void flushReceived() {
-        if (received == null) return;
-        Result r = received;
-        received = null;
-        sink.result(r);
+    /** A path as the engine writes it: %XX for what would break the line. */
+    private static String path(String s) {
+        return URLDecoder.decode(s.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 
     /** A request to answer, else the transfer under way, else waiting for a sender. */

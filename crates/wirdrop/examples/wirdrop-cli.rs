@@ -54,10 +54,20 @@ use wirdrop::{Discovered, Discovery, Identity, Link, LinkConfig, Profile, State}
 const DATA_VHT: &str = "1/5";
 
 /// Prints one line, whatever is in it. Names come from the other device, and the app acts on what
-/// we print: a line break in one could make a line of its own, such as a `received` with a path
-/// of the sender's choice.
+/// we print: a line break in one could make a line of its own, such as a `saved` with a path of
+/// the sender's choice.
 macro_rules! say {
-    ($($arg:tt)*) => { println!("{}", printable(&format!($($arg)*), true)) };
+    ($($arg:tt)*) => { put_line(&mut io::stdout(), &format!($($arg)*)).expect("the app reads our output") };
+}
+
+/// Writes one line, at once and alone: the app reads our output and the log from one pipe, where a
+/// long line written in pieces could have one of the other in its middle.
+fn put_line(out: &mut impl io::Write, line: &str) -> io::Result<()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let line = format!("{}\n", printable(line, true));
+    let _alone = ALONE.lock();
+    out.write_all(line.as_bytes())?;
+    out.flush()
 }
 
 struct Args {
@@ -289,8 +299,27 @@ fn picked(args: &Args) -> Option<String> {
 /// s without control characters, and without those that reorder text to make a name look like
 /// another; tabs, which separate our fields, only if asked.
 fn printable(s: &str, tabs: bool) -> String {
-    let odd = |c: char| c.is_control() && !(tabs && c == '\t') || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    s.replace(odd, " ")
+    s.replace(|c| odd(c) && !(tabs && c == '\t'), " ")
+}
+
+fn odd(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Where a received file is, for the app: `saved`, the request's ID and the path, with the
+/// characters [printable] leaves out, and %, as %XX. They come before the request's `received`, and
+/// each says whose it is, as lines of the log can get in between.
+fn saved_line(id: u64, path: &Path) -> String {
+    let mut line = format!("saved\t{id}\t");
+    for c in path.to_string_lossy().chars() {
+        if odd(c) || c == '%' {
+            let mut octets = [0; 4];
+            c.encode_utf8(&mut octets).bytes().for_each(|b| line += &format!("%{b:02X}"));
+        } else {
+            line.push(c);
+        }
+    }
+    line
 }
 
 /// One field of a line.
@@ -304,8 +333,7 @@ struct LogLines;
 impl io::Write for LogLines {
     fn write(&mut self, event: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(event);
-        let line = printable(text.strip_suffix('\n').unwrap_or(&text), true);
-        io::stderr().write_all(format!("{line}\n").as_bytes())?;
+        put_line(&mut io::stderr(), text.strip_suffix('\n').unwrap_or(&text))?;
         Ok(event.len())
     }
 
@@ -447,6 +475,9 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
                     }
                 }
                 Some(ReceiverEvent::Received { id, paths }) => {
+                    for p in &paths {
+                        say!("{}", saved_line(id, p));
+                    }
                     let (at, total) = transfers.remove(&id).unwrap_or((Instant::now(), 0));
                     let secs = at.elapsed().as_secs_f64();
                     println!(
@@ -455,9 +486,6 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
                         total as f64 / 1e6,
                         total as f64 * 8.0 / 1e6 / secs.max(0.001)
                     );
-                    for p in paths {
-                        say!("  {}", p.display());
-                    }
                 }
                 Some(ReceiverEvent::Failed { id, reason }) => say!("failed {id}: {reason}"),
                 // For the app: "receiving ID: P% (X MB) at T s", as often as the receiver says.
@@ -764,6 +792,29 @@ mod tests {
         (0..REFUSALS).for_each(|_| refused.add(nuisance, start));
         refused.forget(nuisance);
         assert!(!refused.must_wait(nuisance, start));
+    }
+
+    #[test]
+    fn a_long_line_is_written_in_one_piece() {
+        struct Pieces(Vec<usize>);
+        impl io::Write for Pieces {
+            fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+                self.0.push(piece.len());
+                Ok(piece.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut out = Pieces(Vec::new());
+        put_line(&mut out, &"x".repeat(5000)).unwrap();
+        assert_eq!(out.0, [5001]);
+    }
+
+    #[test]
+    fn a_saved_file_is_found_whatever_it_is_called() {
+        assert_eq!(saved_line(7, Path::new("/x/Été 100% +1.jpg")), "saved\t7\t/x/Été 100%25 +1.jpg");
+        assert_eq!(saved_line(7, Path::new("/x/a\tb\nc\u{202e}gpj")), "saved\t7\t/x/a%09b%0Ac%E2%80%AEgpj");
     }
 
     #[test]

@@ -124,7 +124,8 @@ public class Flow {
                 + request(1, "0.01", "", "a.txt")
                 + "while [ ! -e \"$answers/accept-1\" ]; do sleep 0.05; done\necho 'accepted 1'\n"
                 + "mkdir -p \"$save\"; echo hi > \"$save/a.txt\"\n"
-                + "echo 'received 1: 1 file(s), 0.01 MB in 0.2 s (1 Mbit/s)'\necho \"  $save/a.txt\"\n" + UNTIL_STOPPED);
+                + "echo '2026-01-01T00:00:00Z DEBUG a line of the log'\n" + saved(1, "$save/a.txt")
+                + "echo '2026-01-01T00:00:00Z DEBUG another'\n" + RECEIVED + UNTIL_STOPPED);
         e.receive();
         until("asked", () -> in(TransferStatus.Phase.OFFERED));
         assertTrue(e.transferring());
@@ -144,6 +145,41 @@ public class Flow {
     /** The engine's line for a request for one file. */
     private static String request(int id, String mb, String free, String name) {
         return "printf 'request\\t" + id + "\\tfiles\\t1\\t" + mb + "\\t" + free + "\\tiPad\\tiPad\\t" + name + "\\n'\n";
+    }
+
+    private static final String RECEIVED = "echo 'received 1: 1 file(s), 0.01 MB in 0.2 s (1 Mbit/s)'\n";
+
+    /** The engine's line for where a received file is. */
+    private static String saved(int id, String path) {
+        return "printf 'saved\\t" + id + "\\t%s\\n' \"" + path + "\"\n";
+    }
+
+    /** Any name: the engine writes what would break its lines as %XX. */
+    @Test
+    public void savesFilesWithOddNames() throws Exception {
+        plug(true);
+        open();
+        engine("mkdir -p \"$save\"; printf hi > \"$save/$(printf 'a\\tb + 5%%.txt')\"\n" + saved(1, "$save/a%09b + 5%25.txt") + RECEIVED + UNTIL_STOPPED);
+        e.receive();
+        until("saved", () -> !e.results.isEmpty() && !e.results.peek().files.isEmpty());
+        assertEquals("a\tb + 5%.txt", e.results.peek().files.get(0).name);
+        e.stop();
+        until("stopped", () -> e.now == null);
+    }
+
+    /** What an earlier run left is saved when the app starts; what is half written isn't. */
+    @Test
+    public void savesWhatWasLeftBehind() throws Exception {
+        File in = new File(RuntimeEnvironment.getApplication().getExternalFilesDir(null), "AirDrop");
+        assertTrue(new File(in, ".owly-staging-1").mkdirs());
+        Files.writeString(new File(in, "film.mp4").toPath(), "film");
+        open();
+        until("saved", () -> !e.results.isEmpty());
+        assertEquals("Saved from an earlier transfer", last().what);
+        assertEquals("film.mp4\nSaved in Movies/DongleDrop", e.results.peek().detail);
+        assertEquals(1, e.results.peek().files.size());
+        assertFalse(new File(in, "film.mp4").exists());
+        assertTrue(new File(in, ".owly-staging-1").exists());
     }
 
     private Notification question() {
@@ -239,7 +275,7 @@ public class Flow {
         File key = new File(a.getFilesDir(), "key");
         Files.writeString(key.toPath(), "secret");
         for (String path : new String[]{key.getPath(), "$save/../../files/key", "$save"}) {
-            engine("mkdir -p \"$save\"; echo 'received 1: 1 file(s), 0.01 MB in 0.2 s (1 Mbit/s)'\necho \"  " + path + "\"\n");
+            engine("mkdir -p \"$save\"\n" + saved(1, path) + RECEIVED);
             e.clearResults();
             e.receive();
             until("ended", () -> e.now == null && !e.results.isEmpty());
