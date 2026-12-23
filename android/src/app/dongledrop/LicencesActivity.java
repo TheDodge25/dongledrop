@@ -1,12 +1,9 @@
 package app.dongledrop;
 
-import android.app.Activity;
 import android.content.pm.PackageManager;
-import android.graphics.Insets;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.BaseAdapter;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -16,19 +13,15 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /** The app's version, and the licences of everything in it (android/licences.sh gathers them). */
-public class LicencesActivity extends Activity {
+public class LicencesActivity extends SubScreen {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        setContentView(R.layout.licences);
+        show(R.layout.licences, R.string.licences);
         ListView list = findViewById(R.id.list);
-        list.setOnApplyWindowInsetsListener((v, in) -> {
-            Insets s = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            v.setPadding(s.left, s.top, s.right, s.bottom);
-            return WindowInsets.CONSUMED;
-        });
         View top = getLayoutInflater().inflate(R.layout.licence, list, false);
-        fill(top, getString(R.string.licences), getString(R.string.version, version()));
+        ((TextView) top.findViewById(R.id.text)).setText(getString(R.string.version, version()));
+        top.findViewById(R.id.title).setVisibility(View.GONE);
         list.addHeaderView(top, null, false);
         String[] sections = read().split("\f");
         list.setAdapter(new BaseAdapter() {

@@ -1,16 +1,13 @@
 package app.dongledrop;
 
-import android.app.Activity;
-import android.graphics.Insets;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.view.WindowInsets;
 import android.widget.EditText;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** For testing: extra engine options, the hop tests, and the engine's log. */
-public class ToolsActivity extends Activity implements Engine.Watcher {
+public class ToolsActivity extends SubScreen implements Engine.Watcher {
     /** Every line redraws all of the log, so it keeps about this many. */
     private static final int LOG_LINES = 400;
 
@@ -24,12 +21,7 @@ public class ToolsActivity extends Activity implements Engine.Watcher {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         engine = Engine.get(this);
-        setContentView(R.layout.tools);
-        findViewById(R.id.root).setOnApplyWindowInsetsListener((v, in) -> {
-            Insets s = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-            v.setPadding(s.left, s.top, s.right, s.bottom);
-            return WindowInsets.CONSUMED;
-        });
+        show(R.layout.tools, R.string.tools);
         options = findViewById(R.id.options);
         options.setText(engine.options);
         hopArgs = findViewById(R.id.hop_args);

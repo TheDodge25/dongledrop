@@ -40,6 +40,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /** Drives Engine through transfers, with a shell script in the engine's place. */
@@ -479,6 +480,20 @@ public class Flow {
         assertEquals("iPad keeps asking", last().what);
         e.stop();
         until("stopped", () -> e.now == null);
+    }
+
+    /** Each screen behind the menu says what it is, and its arrow goes back. */
+    @Test
+    public void theArrowGoesBack() {
+        Map<Class<? extends SubScreen>, String> all = Map.of(SettingsActivity.class, "Settings",
+                ToolsActivity.class, "Test tools and log", LicencesActivity.class, "Version and licences");
+        all.forEach((c, title) -> {
+            SubScreen s = Robolectric.buildActivity(c).setup().get();
+            assertEquals(title, ((TextView) s.findViewById(R.id.screen)).getText().toString());
+            assertFalse(s.isFinishing());
+            assertTrue(s.findViewById(R.id.back).performClick());
+            assertTrue(title, s.isFinishing());
+        });
     }
 
     /** Everything the app is built from, each with its text, and laid out for a narrow screen. */

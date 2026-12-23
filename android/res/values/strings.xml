@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DongleDrop</string>
+    <string name="back">Back</string>
     <string name="more">More options</string>
     <string name="settings">Settings</string>
     <string name="tile_closes">Close Quick Settings after a tap</string>
