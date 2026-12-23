@@ -489,8 +489,11 @@ final class Engine {
                 ui.post(() -> {
                     Shown s = new Shown(res);
                     if (res.paths.isEmpty()) show(s);
-                    else if (!res.paths.stream().allMatch(p -> inside(savedTo(), p))) fail(r, "The engine named a file outside its folder.");
-                    else save(s);
+                    else if (res.paths.stream().allMatch(p -> inside(savedTo(), p))) save(s);
+                    else {
+                        say("error: the engine named a file outside its folder: " + res.paths);
+                        fail(r, TransferStatus.UNKNOWN);
+                    }
                 });
             }
         };
@@ -508,7 +511,7 @@ final class Engine {
                 try {
                     files.addAll(Saver.save(c, new File(p)));
                 } catch (Exception e) {
-                    problem = "Couldn't save it to the phone's storage: " + e.getMessage();
+                    problem = "Couldn't save it to the phone's storage." + (String.valueOf(e.getMessage()).contains("ENOSPC") ? " There is no room left." : "");
                     say("error: saving " + p + ": " + e);
                 }
             }
@@ -606,7 +609,8 @@ final class Engine {
                     fail(r, "Android no longer lets the app read those files. Choose them again.");
                     return;
                 } catch (Exception e) {
-                    fail(r, "Couldn't read the files: " + e.getMessage());
+                    say("error: reading the files: " + e);
+                    fail(r, "Couldn't read the files. Choose them again.");
                     return;
                 }
             }
@@ -627,7 +631,8 @@ final class Engine {
             }
             drive(r, conn, socket);
         } catch (Exception e) {
-            if (!r.stopped) fail(r, e.getMessage() != null ? e.getMessage() : e.toString());
+            say("error: " + e);
+            if (!r.stopped) fail(r, TransferStatus.UNKNOWN);
         } finally {
             if (conn != null) conn.close();
             if (server != null) endHandOver(server, socket, handOverEnded);

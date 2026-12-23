@@ -482,6 +482,60 @@ public class Flow {
         until("stopped", () -> e.now == null);
     }
 
+    /** What the screen says when the engine says this. */
+    private static String told(boolean sending, String... lines) {
+        List<TransferStatus.Result> all = new ArrayList<>();
+        TransferStatus s = new TransferStatus(sending, true, new TransferStatus.Sink() {
+            @Override
+            public void now(TransferStatus.Now n) {
+            }
+
+            @Override
+            public void result(TransferStatus.Result r) {
+                all.add(r);
+            }
+        });
+        for (String l : lines) s.line(l);
+        assertEquals(1, all.size());
+        assertFalse(all.get(0).ok);
+        return all.get(0).what + "\n" + all.get(0).detail;
+    }
+
+    private static String receiving(String why) {
+        return told(false, "request\t1\tfiles\t1\t46.03\t\tAnna's iPad\tiPad\ta.mp4", "accepted 1", "failed 1: " + why);
+    }
+
+    private static String sending(String outcome) {
+        return told(true, "to send: a.mp4 (46.03 MB)", "sending to Anna's iPad", "accepted after 1.0 s", "outcome: Failed(\"" + outcome + "\") after 9.0 s");
+    }
+
+    /** Why a transfer failed is said for people; the engine's own words stay in the log. */
+    @Test
+    public void saysInPlainWordsWhatWentWrong() {
+        String eof = "peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof";
+        assertEquals("Anna's iPad stopped sending\na.mp4\nIt was probably cancelled there.", receiving(eof));
+        assertEquals("Anna's iPad stopped sending\na.mp4\nIt was probably cancelled there.", receiving("HTTP message truncated"));
+        assertEquals("Anna's iPad stopped receiving\na.mp4 wasn't sent. It was probably cancelled there.", sending("connection closed before a response"));
+        String lost = "The connection was lost. Try again with the two closer together.";
+        for (String why : new String[]{"upload too slow", "the sender stopped sending", "timed out"}) {
+            assertEquals("Receiving from Anna's iPad failed\n" + lost + "\nThe other device can send it again.", receiving(why));
+        }
+        assertEquals("Sending to Anna's iPad failed\n" + lost, sending("timed out"));
+        assertEquals("Sending to Anna's iPad failed\nNobody accepted it in time.", sending("acceptance timed out"));
+        assertTrue(receiving("No space left on device (os error 28)").contains("This phone has no room left."));
+        assertEquals("Sending failed\na.mp4 is too large: AirDrop's archive holds files up to 8.5 GB.",
+                told(true, "error: a.mp4 is too large: AirDrop's archive holds files up to 8.5 GB"));
+        assertEquals("Receiving stopped\nUnknown option --colour.", told(false, "error: unknown option --colour"));
+        assertTrue(told(true, "error: TCP up, no TLS answer").startsWith("Sending failed\nNo Apple device answered."));
+        assertTrue(told(false, "error: usbfwd did not bring the radio up in time").contains("The USB adapter isn't working."));
+        // Anything else, whatever it is.
+        for (String why : new String[]{"bad CPIO header: mode", "archive entry \"x\" wasn't in the /Ask", "malformed HTTP: chunk", "awdl0 closed", "upload refused with 500"}) {
+            for (String said : new String[]{receiving(why), sending(why.replace("\"", "\\\"")), told(true, "error: " + why)}) {
+                assertFalse(said, said.matches("(?s).*(CPIO|HTTP|/Ask|awdl|500|archive).*"));
+            }
+        }
+    }
+
     /** Each screen behind the menu says what it is, and its arrow goes back. */
     @Test
     public void theArrowGoesBack() {
@@ -646,7 +700,7 @@ public class Flow {
         engine("echo 'error: the USB adapter was unplugged or stopped working'\nexit 1\n");
         e.receive();
         until("ended", () -> e.now == null);
-        assertEquals("The USB adapter was unplugged or stopped working", last().detail);
+        assertEquals("The USB adapter was unplugged or stopped working.", last().detail);
         engine("exit 3\n");
         e.again(e.results.peek());
         assertTrue(e.results.isEmpty());

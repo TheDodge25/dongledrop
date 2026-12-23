@@ -17,6 +17,9 @@ import java.util.regex.Pattern;
  * Turns the engine's output (wirdrop-cli's lines) into what the screen and the notification say
  * while a transfer runs, and a result for each file sent or received or each failure. Called on
  * the thread that reads the engine. Nothing of Android in here, so it runs on real logs anywhere.
+ *
+ * What the engine says of a failure is for whoever reads its log, which has it; people get plain
+ * words (see plain).
  */
 final class TransferStatus {
     private static final Pattern TO_SEND = Pattern.compile("^to send: (.*) \\(([0-9.]+) MB\\)$");
@@ -189,18 +192,14 @@ final class TransferStatus {
         if (sending) sendLine(line);
         else receiveLine(line);
         if (line.startsWith("error: ")) {
-            String why = line.substring("error: ".length());
-            if (why.contains("no receiver found")) {
-                why = "No Apple device answered. Is its AirDrop set to Everyone, with its screen on?";
-            }
             told = true;
-            sink.result(broken(sentence(why)));
+            sink.result(broken(plain(line.substring("error: ".length()))));
         }
     }
 
     /** The engine has ended with this exit code. */
     void end(int code) {
-        if (code != 0 && !told) sink.result(broken("The transfer engine quit (exit " + code + "). The log says more."));
+        if (code != 0 && !told) sink.result(broken(UNKNOWN));
     }
 
     private Result broken(String why) {
@@ -241,7 +240,9 @@ final class TransferStatus {
             } else if (m.group(1).equals("Declined")) {
                 sink.result(Result.failed(to() + " declined", what() + " wasn't sent.", Again.SEND));
             } else {
-                sink.result(Result.failed("Sending to " + to() + " failed", sentence(unquote(m.group(2))), Again.SEND));
+                String why = unquote(m.group(2));
+                sink.result(ended(why) ? Result.failed(to() + " stopped receiving", what() + " wasn't sent. " + CANCELLED, Again.SEND)
+                        : Result.failed("Sending to " + to() + " failed", plain(why), Again.SEND));
             }
         }
     }
@@ -301,8 +302,10 @@ final class TransferStatus {
             ready();
         } else if ((m = FAILED.matcher(line)).matches()) {
             Incoming in = incoming.remove(m.group(1));
-            sink.result(Result.failed("Receiving" + (in != null ? " from " + in.sender : "") + " failed",
-                    sentence(m.group(2)) + "\nThe other device can send it again.", Again.NO));
+            String why = m.group(2);
+            sink.result(in != null && ended(why) ? Result.failed(in.sender + " stopped sending", in.files + "\n" + CANCELLED, Again.NO)
+                    : Result.failed("Receiving" + (in != null ? " from " + in.sender : "") + " failed",
+                            plain(why) + "\nThe other device can send it again.", Again.NO));
             ready();
         } else if ((m = IGNORED.matcher(line)).matches()) {
             // Said once, or this would be the nuisance.
@@ -375,6 +378,44 @@ final class TransferStatus {
 
     private static String shorten(String s, int most) {
         return s.length() > most ? s.substring(0, most - 3) + "..." : s;
+    }
+
+    private static final String CANCELLED = "It was probably cancelled there.";
+    static final String UNKNOWN = "Something went wrong. The log says more: it is in the menu, under Test tools and log.";
+
+    /**
+     * Whether the other device ended the connection itself, as it does when its person cancels. A
+     * link that is lost says nothing, and times out.
+     */
+    private static boolean ended(String why) {
+        return has(why, "close_notify", "connection closed", "message truncated", "connection reset", "broken pipe", "end of file");
+    }
+
+    /** Why something failed, from the engine's words for it, in words for people. */
+    static String plain(String why) {
+        if (has(why, "no receiver found", "tcp answer", "tls answer", "tls failed", "/discover answer", "connection refused")) {
+            return "No Apple device answered. Is its AirDrop set to Everyone, with its screen on?";
+        }
+        if (has(why, "acceptance timed out")) return "Nobody accepted it in time.";
+        if (has(why, "timed out", "too slow", "stopped sending", "stopped reading") || ended(why)) {
+            return "The connection was lost. Try again with the two closer together.";
+        }
+        if (has(why, "no space left", "enospc")) return "This phone has no room left.";
+        if (has(why, "usbfwd", "radio")) return "The USB adapter isn't working. Unplug it, plug it back in and try again.";
+        if (has(why, "upload refused")) return "The Apple device refused it.";
+        if (has(why, "shrank")) return "The file changed while it was being sent.";
+        if (has(why, "more than 200 files")) return "At most 200 files can be sent at once.";
+        // It starts with the file's name.
+        if (has(why, "archive holds files up to")) return why + ".";
+        // Said for people as it is, or about an option that someone typed under Test tools.
+        if (has(why, "usb adapter was unplugged", "unknown option", "needs a value") || why.startsWith("--")) return sentence(why) + ".";
+        return UNKNOWN;
+    }
+
+    private static boolean has(String why, String... any) {
+        String s = why.toLowerCase(Locale.ROOT);
+        for (String a : any) if (s.contains(a)) return true;
+        return false;
     }
 
     /** The engine's reasons start in lower case. */

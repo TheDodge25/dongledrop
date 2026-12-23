@@ -4,8 +4,8 @@
      (libhopbench.so, receive only). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.dongledrop"
-    android:versionCode="48"
-    android:versionName="0.13.4">
+    android:versionCode="49"
+    android:versionName="0.13.5">
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <!-- Sockets at all, even loopback ones: the receiver and the driver talk over loopback UDP. -->

@@ -74,9 +74,11 @@ public class Shots {
         shot(a, "5-sending" + kind);
         say(s, "outcome: Delivered after 7.1 s");
         say(status(true), "to send: Drawing.png (4.26 MB)", "sending to Living room iPad",
-                "outcome: Failed(\"the connection was lost\") after 9.0 s");
+                "outcome: Failed(\"timed out\") after 9.0 s");
 
         s = status(false);
+        say(s, "request\t9\tfiles\t1\t3.40\t\tLiving room iPad\tiPad\tDrawing 2.png", "accepted 9",
+                "failed 9: peer closed connection without sending TLS close_notify: https://docs.rs/");
         say(s, "ready: receiving as Pixel 8 Pro on [fe80::1]:8771 into /x");
         shot(a, "6-ready" + kind);
         say(s, "request\t1\tfiles\t1\t46.03\t\tLiving room iPad\tiPad\tGarden.mp4");
