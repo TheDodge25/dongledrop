@@ -1,4 +1,4 @@
-# What dongledrop is built from
+# What DongleDrop is built from
 
 The repository's own code is under the MIT licence ([LICENSE](LICENSE)). It includes and builds on:
 
