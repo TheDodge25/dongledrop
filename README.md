@@ -22,6 +22,53 @@ Movies/DongleDrop, and anything else to Download/DongleDrop.
 - The app needs Android 13 or later, on a 64-bit Arm phone.
 - A single file to send can be up to 8.5 GB, which is what AirDrop's archive format holds.
 
+## Installing and using it
+
+You need an Android phone (13 or later, 64-bit Arm), a TP-Link Archer T3U Nano, and a USB-C to USB-A
+(OTG) adapter to plug it into the phone.
+
+1. **Get the app.** Download the APK from the [releases](../../releases) on the phone. While there is
+   none, [build it](#building).
+2. **Install it.** Open the downloaded file. Android asks once whether the browser or file manager
+   may install apps: allow it, go back, and tap Install. You can take that permission away again
+   afterwards. If Play Protect offers to scan the app, let it.
+3. **Plug in the adapter.** Android asks whether DongleDrop may use it: tap OK. The app then says
+   "USB adapter connected".
+
+The first time you send or turn receiving on, Android asks about two more things. Notifications let
+you accept a file, and see how it goes, without the app open. Nearby devices (Bluetooth) wakes Apple
+devices when you send. The app works without them, less well.
+
+### Receiving
+
+![Three screens: the Send and Receive buttons, "Ready to receive", and a request with Decline and Accept](docs/receiving.png)
+
+1. Tap **Receive**, or the DongleDrop switch in Quick Settings. **Add to Quick Settings** in the
+   app's menu puts it there.
+2. On the iPhone, iPad or Mac, share something, choose AirDrop, and tap the phone's name. It is the
+   phone's model, such as "Pixel 8 Pro".
+3. Tap **Accept** on the phone, in the app or in the notification.
+
+The phone stays ready for more until you turn receiving off.
+
+### Sending
+
+![Two screens: "Choose a device" with an iPad and an iPhone, and the progress of a file being sent](docs/sending.png)
+
+1. On the Apple device, set AirDrop to **Everyone for 10 Minutes** (in Settings, General, AirDrop, or
+   in Control Center), and keep its screen on.
+2. Tap **Send** and choose the files, or share them to DongleDrop from another app.
+3. Tap the device when it appears, and accept on it.
+
+### If something doesn't work
+
+| What you see | What to try |
+|---|---|
+| "Plug in the USB Wi-Fi adapter to start", though it is plugged in | Unplug it, plug it back in, and tap OK if Android asks. Another adapter won't work: only the one above does. |
+| The Apple device doesn't appear | The 10 minutes may be over, so choose Everyone again. Keep its screen on, and Bluetooth on at both ends. |
+| The Apple device doesn't find the phone | The phone must say "Ready to receive". |
+| It is slow, or stops | Bring the two closer together. The adapter's antenna is small. |
+
 ## How it works
 
 | Part | Where | Language |
@@ -81,6 +128,10 @@ android/test/run.sh
 
 The last one runs the Android app on the computer, with a stand-in for the engine, and draws every
 state of its screen into `android/out/screens`.
+
+`android/test/phone.sh` checks a phone with the app installed, over adb: that other programs on it
+can't start the app's insides, read its files, answer for the person or reach its sockets. It
+installs nothing and changes no setting.
 
 `crates/wirdrop/tests/loopback.rs` needs IPv6 on the machine. A transfer of more than 4 GB runs only
 when asked for, as it writes 10 GB:
