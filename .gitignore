@@ -1,0 +1,14 @@
+/target
+/vendor/*/target
+out/
+*.apk
+*.log
+/logs
+*.pcapng
+# Signing keys and AirDrop identities never belong here.
+*.keystore
+*.jks
+*.key
+*.pk8.der
+validation_record.cms
+apple-id/

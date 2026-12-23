@@ -1,0 +1,1 @@
+# smoltcp formats with rustfmt defaults; this stops the workspace max_width = 150 applying here.

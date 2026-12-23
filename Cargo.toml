@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# owly의 크레이트는 자체 테스트와 린트가 있는 경로 의존성이라 워크스페이스에 넣지 않습니다.
+exclude = ["vendor/owly-awdl", "vendor/owly-airdrop", "vendor/tokio-smoltcp", "vendor/smoltcp"]
+
+# smoltcp with SACK loss recovery and a 300 ms floor under the retransmit timer: see
+# vendor/smoltcp/NOTICE.md.
+[patch.crates-io]
+smoltcp = { path = "vendor/smoltcp" }
+
+[profile.release]
+debug = 1

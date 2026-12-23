@@ -1,0 +1,50 @@
+# Vendored from tokio-smoltcp 0.7.0 (crates.io) for WirDrop on Android; see NOTICE.md.
+[package]
+name = "tokio-smoltcp"
+version = "0.7.0"
+authors = ["spacemeowx2 <spacemeowx2@gmail.com>"]
+edition = "2024"
+rust-version = "1.95"
+description = "An asynchronous wrapper for smoltcp."
+documentation = "https://docs.rs/tokio-smoltcp/"
+homepage = "https://github.com/spacemeowx2/tokio-smoltcp"
+repository = "https://github.com/spacemeowx2/tokio-smoltcp.git"
+keywords = ["async", "smoltcp", "tokio"]
+categories = ["asynchronous", "network-programming"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+futures = "0.3"
+pin-project-lite = "0.2"
+tokio = { version = "1.53.3", features = ["macros", "net", "time", "rt"] }
+tokio-util = "0.7"
+parking_lot = "0.12"
+
+[dependencies.smoltcp]
+version = "0.14"
+default-features = false
+features = [
+    "std",
+    "async",
+    "socket-tcp",
+    "socket-udp",
+    "socket-raw",
+    "medium-ethernet",
+    "medium-ip",
+    "multicast",
+    # Out-of-order data held while a lost segment is resent: smoltcp's default of 4 ranges drops
+    # the rest of a big window after a few losses.
+    "assembler-max-segment-count-32",
+]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+anyhow = "1.0"
+dns-parser = "0.8"
+rand = "0.9"
+
+[features]
+default = ["proto-ipv4", "proto-ipv6", "raw_socket"]
+proto-ipv4 = ["smoltcp/proto-ipv4"]
+proto-ipv6 = ["smoltcp/proto-ipv6"]
+raw_socket = ["smoltcp/socket-raw"]

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">@android:color/system_neutral1_900</color>
+    <color name="card">@android:color/system_neutral1_800</color>
+    <color name="primary">@android:color/system_accent1_200</color>
+    <color name="on_primary">@android:color/system_accent1_800</color>
+    <color name="tonal">@android:color/system_accent1_700</color>
+    <color name="on_tonal">@android:color/system_accent1_100</color>
+    <color name="text">@android:color/system_neutral1_100</color>
+    <color name="text_dim">@android:color/system_neutral2_200</color>
+    <color name="track">@android:color/system_neutral2_600</color>
+    <color name="good">#7BD88F</color>
+    <color name="bad">#F2B8B5</color>
+    <color name="warning">#4F3D0A</color>
+    <color name="on_warning">#FFE3A3</color>
+    <bool name="light">false</bool>
+</resources>

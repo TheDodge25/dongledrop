@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DongleDrop</string>
+    <string name="more">More options</string>
+    <string name="tools">Test tools and log</string>
+    <string name="adapter_on">USB adapter connected</string>
+    <string name="adapter_off">Plug in the USB Wi-Fi adapter to start</string>
+    <string name="send">Send</string>
+    <string name="send_about">Photos, videos or any other files</string>
+    <string name="receive">Receive</string>
+    <string name="receive_about">From an iPhone, iPad or Mac nearby</string>
+    <string name="looking">Looking for Apple devices. The other device needs AirDrop set to Everyone for 10 Minutes, with its screen on.</string>
+    <string name="accept">Accept</string>
+    <string name="decline">Decline</string>
+    <string name="bt_off">Bluetooth is off, so nearby Apple devices may not wake up and appear here.</string>
+    <string name="bt_not_allowed">DongleDrop isn\'t allowed to use Bluetooth, so nearby Apple devices may not wake up and appear here.</string>
+    <string name="bt_failed">Bluetooth isn\'t working right now, so nearby Apple devices may not wake up and appear here. Turning it off and on may help.</string>
+    <string name="bt_allow">Allow Bluetooth</string>
+    <string name="bt_settings">Bluetooth settings</string>
+    <string name="no_settings">Open the phone\'s Settings to change this.</string>
+    <string name="recent">Recent</string>
+    <string name="cancel">Cancel</string>
+    <string name="stop">Stop receiving</string>
+    <string name="stop_test">Stop</string>
+    <string name="again">Try again</string>
+    <string name="open">Open</string>
+    <string name="clear">Clear</string>
+    <string name="busy_title">A transfer is still running</string>
+    <string name="busy_text">Sending these files stops it.</string>
+    <string name="busy_stop">Stop it and send</string>
+    <string name="keep_open">Keep this screen open: Android didn\'t let the transfer run in the background.</string>
+
+    <string name="options_label">Extra options for sending and receiving</string>
+    <string name="options_hint">For example: --to \"iPad name\" or --no-roam</string>
+    <string name="hop_label">Hop test: how fast the adapter changes channel (receives only)</string>
+    <string name="hop">Run hop test</string>
+    <string name="hop_spin">Run busy-waiting</string>
+</resources>

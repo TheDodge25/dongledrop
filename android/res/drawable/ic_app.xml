@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A drop with an arrow into it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M54,27 C54,27 35,48 35,61 A19,19 0 0 0 73,61 C73,48 54,27 54,27 Z M54,72 L44,62 L46.8,59.2 L52,64.4 V46 H56 V64.4 L61.2,59.2 L64,62 Z" />
+</vector>

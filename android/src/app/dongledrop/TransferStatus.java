@@ -1,0 +1,382 @@
+package app.dongledrop;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Turns the engine's output (wirdrop-cli's lines) into what the screen and the notification say
+ * while a transfer runs, and a result for each file sent or received or each failure. Called on
+ * the thread that reads the engine. Nothing of Android in here, so it runs on real logs anywhere.
+ */
+final class TransferStatus {
+    private static final Pattern TO_SEND = Pattern.compile("^to send: (.*) \\(([0-9.]+) MB\\)$");
+    private static final Pattern FOUND = Pattern.compile("^found (.+) \\((?:Some\\(.*\\)|None), verified: (?:true|false)\\) at \\S+$");
+    private static final Pattern SENDING_TO = Pattern.compile("^sending to (.+)$");
+    private static final Pattern ACCEPTED = Pattern.compile("^accepted after ([0-9.]+) s$");
+    private static final Pattern SENT = Pattern.compile("^sent ([0-9]+)% \\(([0-9.]+) MB\\) at ([0-9.]+) s$");
+    private static final Pattern OUTCOME = Pattern.compile("^outcome: (Delivered|Declined|Failed\\((.*)\\)) after ([0-9.]+) s$");
+    private static final Pattern READY = Pattern.compile("^ready: receiving as (.+) on \\S+ into .*$");
+    private static final Pattern ACCEPTED_REQUEST = Pattern.compile("^accepted ([0-9]+)$");
+    private static final Pattern DECLINED = Pattern.compile("^declined ([0-9]+)$");
+    private static final Pattern URLS = Pattern.compile("^urls ([0-9]+): (.*)$");
+    private static final Pattern RECEIVING = Pattern.compile("^receiving ([0-9]+): ([0-9]+)% \\(([0-9.]+) MB\\) at ([0-9.]+) s$");
+    private static final Pattern RECEIVED = Pattern.compile("^received ([0-9]+): ([0-9]+) file\\(s\\), ([0-9.]+) MB in ([0-9.]+) s .*$");
+    private static final Pattern FAILED = Pattern.compile("^failed ([0-9]+): (.*)$");
+    private static final Pattern WITHDRAWN = Pattern.compile("^withdrawn ([0-9]+)$");
+
+    enum Phase {
+        /** The adapter and AirDrop are coming up. */
+        STARTING,
+        /** Waiting for someone to send to us. */
+        READY,
+        /** Looking for receivers; the person picks one (or the options name it). */
+        LOOKING,
+        /** The other device asks its person whether to accept. */
+        ASKING,
+        /** Someone wants to send to us: the person here accepts or declines. */
+        OFFERED,
+        MOVING,
+        STOPPING,
+        /** A test (hopbench), not a transfer. */
+        TEST
+    }
+
+    /** For a percentage: a bar that just moves (no figure yet), or no bar at all. */
+    static final int MOVING = -1, NO_BAR = -2;
+
+    /** What happens now. */
+    static final class Now {
+        final Phase phase;
+        final String heading, detail, figures;
+        /** 0 to 100, MOVING or NO_BAR. */
+        final int percent;
+        /** OFFERED: which request the answer is for, and whether what it offers fits. */
+        final String request;
+        final boolean fits;
+
+        Now(Phase phase, String heading, String detail, String figures, int percent) {
+            this(phase, heading, detail, figures, percent, null, true);
+        }
+
+        Now(Phase phase, String heading, String detail, String figures, int percent, String request, boolean fits) {
+            this.request = request;
+            this.fits = fits;
+            this.phase = phase;
+            this.heading = heading;
+            this.detail = detail;
+            this.figures = figures;
+            this.percent = percent;
+        }
+    }
+
+    /** What a "Try again" on a result does. */
+    enum Again { NO, SEND, RECEIVE }
+
+    /** What came of a transfer. */
+    static final class Result {
+        final boolean ok;
+        final String what, detail;
+        final Again again;
+        /** Received: where the engine put the files. */
+        final List<String> paths;
+
+        Result(boolean ok, String what, String detail, Again again, List<String> paths) {
+            this.ok = ok;
+            this.what = what;
+            this.detail = detail;
+            this.again = again;
+            this.paths = paths;
+        }
+
+        static Result failed(String what, String why, Again again) {
+            return new Result(false, what, why, again, Collections.emptyList());
+        }
+    }
+
+    interface Sink {
+        void now(Now n);
+
+        void result(Result r);
+    }
+
+    private final Sink sink;
+    private final boolean sending;
+    /** Sending: whether the person picks the receiver in the app (else the options name it). */
+    private final boolean listing;
+
+    private final List<String> files = new ArrayList<>();
+    private double totalMb;
+    private String target;
+    private String lastFound;
+    private double acceptedAt = -1;
+    private final Speed speed = new Speed();
+
+    /** Receiving: the name Apple devices see; the requests under way, by the engine's ID. */
+    private String visibleAs = "this phone";
+    private final Map<String, Incoming> incoming = new LinkedHashMap<>();
+    /** The last "received" line, whose paths are still to come, one to a line. */
+    private Result received;
+    private int pathsLeft;
+    /** A result already said how the transfer ended (or failed). */
+    private boolean told;
+
+    private static final class Incoming {
+        final String sender, files;
+        final boolean links;
+        final double mb;
+        final Speed speed = new Speed();
+        /** The person here hasn't answered yet. */
+        boolean offered = true;
+        /** As shown last, for when another transfer ends first. */
+        Now now;
+
+        /** From the engine's line: request, ID, files or links, how many, MB, MB free if short, sender, model, names. */
+        Incoming(String[] f) {
+            links = f[2].equals("links");
+            int count = Integer.parseInt(f[3]);
+            mb = Double.parseDouble(f[4]);
+            sender = f[6].isBlank() ? "An Apple device" : shorten(f[6].trim(), 40);
+            String names = shorten(f[8], 80);
+            files = count == 1 ? names : count + (links ? " links: " : " files: ") + names;
+            String detail = names + (count > 5 ? ", ..." : "") + (links ? "" : "\n" + mb(mb));
+            boolean fits = f[5].isEmpty();
+            if (!fits) detail += ". That doesn't fit: this phone has room for " + mb(Double.parseDouble(f[5])) + ".";
+            now = new Now(Phase.OFFERED, sender + " wants to send you " + (links ? count == 1 ? "a link" : "links" : count == 1 ? "a file" : count + " files"),
+                    detail, "", NO_BAR, f[1], fits);
+        }
+
+        void accepted() {
+            offered = false;
+            now = new Now(Phase.MOVING, "Receiving from " + sender, files, links ? "" : mb(mb), MOVING);
+        }
+    }
+
+    /** MB/s over the last few seconds, so it follows the link instead of averaging the start in. */
+    private static final class Speed {
+        private static final double WINDOW = 3;
+        private final ArrayDeque<double[]> last = new ArrayDeque<>();
+
+        /** MB/s now that done MB have gone, secs after the start; 0 while it's too early to say. */
+        double at(double done, double secs) {
+            if (last.isEmpty()) last.add(new double[]{0, 0});
+            last.add(new double[]{done, secs});
+            while (last.size() > 2 && secs - last.peek()[1] > WINDOW) last.poll();
+            double[] from = last.peek();
+            double t = secs - from[1];
+            return t < 0.4 ? 0 : (done - from[0]) / t;
+        }
+    }
+
+    TransferStatus(boolean sending, boolean listing, Sink sink) {
+        this.sending = sending;
+        this.listing = listing;
+        this.sink = sink;
+    }
+
+    void line(String line) {
+        if (sending) sendLine(line);
+        else receiveLine(line);
+        if (line.startsWith("error: ")) {
+            String why = line.substring("error: ".length());
+            if (why.contains("no receiver found")) {
+                why = "No Apple device answered. Is its AirDrop set to Everyone, with its screen on?";
+            }
+            told = true;
+            sink.result(broken(sentence(why)));
+        }
+    }
+
+    /** The engine has ended with this exit code. */
+    void end(int code) {
+        flushReceived();
+        if (code != 0 && !told) sink.result(broken("The transfer engine quit (exit " + code + "). The log says more."));
+    }
+
+    private Result broken(String why) {
+        return sending ? Result.failed("Sending failed", why, Again.SEND)
+                : Result.failed("Receiving stopped", why, Again.RECEIVE);
+    }
+
+    private void sendLine(String line) {
+        Matcher m;
+        if ((m = TO_SEND.matcher(line)).matches()) {
+            files.add(m.group(1));
+            totalMb += Double.parseDouble(m.group(2));
+        } else if (line.startsWith("looking for receivers")) {
+            looking(listing ? "Choose a device" : "Looking for the Apple device");
+        } else if (line.startsWith("that receiver is no longer there")) {
+            looking("That device left. Choose another");
+        } else if ((m = FOUND.matcher(line)).matches()) {
+            lastFound = m.group(1);
+            // Named in the options: the engine asks it at once.
+            if (!listing) asking(lastFound);
+        } else if ((m = SENDING_TO.matcher(line)).matches()) {
+            asking(m.group(1));
+        } else if ((m = ACCEPTED.matcher(line)).matches()) {
+            if (target == null) target = lastFound;
+            acceptedAt = Double.parseDouble(m.group(1));
+            moving(progress(speed, 0, totalMb, 0), 0);
+        } else if ((m = SENT.matcher(line)).matches()) {
+            double done = Double.parseDouble(m.group(2)), at = Double.parseDouble(m.group(3));
+            moving(progress(speed, done, totalMb, at - Math.max(acceptedAt, 0)), Integer.parseInt(m.group(1)));
+        } else if (line.startsWith("stopped during the upload")) {
+            told = true;
+            sink.result(Result.failed("Sending stopped", what() + " wasn't sent.", Again.SEND));
+        } else if ((m = OUTCOME.matcher(line)).matches()) {
+            told = true;
+            if (m.group(1).equals("Delivered")) {
+                sink.result(new Result(true, "Delivered to " + to(), what() + "\n" + mb(totalMb) + " in " + m.group(3) + " s",
+                        Again.NO, Collections.emptyList()));
+            } else if (m.group(1).equals("Declined")) {
+                sink.result(Result.failed(to() + " declined", what() + " wasn't sent.", Again.SEND));
+            } else {
+                sink.result(Result.failed("Sending to " + to() + " failed", sentence(unquote(m.group(2))), Again.SEND));
+            }
+        }
+    }
+
+    private void looking(String heading) {
+        sink.now(new Now(Phase.LOOKING, heading, "Sending " + what() + ", " + mb(totalMb), "", MOVING));
+    }
+
+    private void asking(String name) {
+        target = name;
+        sink.now(new Now(Phase.ASKING, "Waiting for " + name + " to accept", what() + ", " + mb(totalMb), "", MOVING));
+    }
+
+    private void moving(String figures, int pct) {
+        sink.now(new Now(Phase.MOVING, "Sending to " + to(), what(), figures, pct));
+    }
+
+    private void receiveLine(String line) {
+        Matcher m;
+        if (received != null && line.startsWith("  ")) {
+            received.paths.add(line.substring(2));
+            if (--pathsLeft == 0) flushReceived();
+            return;
+        }
+        flushReceived();
+        if ((m = READY.matcher(line)).matches()) {
+            visibleAs = m.group(1);
+            ready();
+        } else if (line.startsWith("request\t")) {
+            String[] f = line.split("\t", -1);
+            if (f.length != 9) return;
+            incoming.put(f[1], new Incoming(f));
+            ready();
+        } else if ((m = ACCEPTED_REQUEST.matcher(line)).matches()) {
+            Incoming in = incoming.get(m.group(1));
+            if (in == null) return;
+            in.accepted();
+            ready();
+        } else if ((m = DECLINED.matcher(line)).matches()) {
+            incoming.remove(m.group(1));
+            ready();
+        } else if ((m = URLS.matcher(line)).matches()) {
+            Incoming in = incoming.remove(m.group(1));
+            sink.result(new Result(true, "Link" + (in != null ? " from " + in.sender : ""), m.group(2).replace('\t', '\n'),
+                    Again.NO, Collections.emptyList()));
+            ready();
+        } else if ((m = RECEIVING.matcher(line)).matches()) {
+            Incoming in = incoming.get(m.group(1));
+            if (in == null) return;
+            double done = Double.parseDouble(m.group(3)), at = Double.parseDouble(m.group(4));
+            in.now = new Now(Phase.MOVING, in.now.heading, in.files, progress(in.speed, done, in.mb, at), Integer.parseInt(m.group(2)));
+            ready();
+        } else if ((m = RECEIVED.matcher(line)).matches()) {
+            Incoming in = incoming.remove(m.group(1));
+            pathsLeft = Integer.parseInt(m.group(2));
+            received = new Result(true, "Received" + (in != null ? " from " + in.sender : ""),
+                    (in != null ? in.files : pathsLeft + " files") + "\n" + mb(Double.parseDouble(m.group(3))) + " in " + m.group(4) + " s",
+                    Again.NO, new ArrayList<>());
+            if (pathsLeft == 0) flushReceived();
+            ready();
+        } else if ((m = FAILED.matcher(line)).matches()) {
+            Incoming in = incoming.remove(m.group(1));
+            sink.result(Result.failed("Receiving" + (in != null ? " from " + in.sender : "") + " failed",
+                    sentence(m.group(2)) + "\nThe other device can send it again.", Again.NO));
+            ready();
+        } else if ((m = WITHDRAWN.matcher(line)).matches()) {
+            Incoming in = incoming.remove(m.group(1));
+            // Worth knowing if it came while nobody looked. (An accepted one ends so when its
+            // sender was tapped twice, and sends on its other request.)
+            if (in != null && in.offered) {
+                sink.result(Result.failed("Missed from " + in.sender, in.files + "\nNobody accepted it in time, or it was cancelled there.", Again.NO));
+            }
+            ready();
+        }
+    }
+
+    private void flushReceived() {
+        if (received == null) return;
+        Result r = received;
+        received = null;
+        sink.result(r);
+    }
+
+    /** A request to answer, else the transfer under way, else waiting for a sender. */
+    private void ready() {
+        Incoming next = null;
+        for (Incoming in : incoming.values()) {
+            if (next == null || in.offered && !next.offered) next = in;
+        }
+        sink.now(next != null ? next.now : new Now(Phase.READY, "Ready to receive",
+                "Apple devices nearby see this phone as " + visibleAs + ". You'll be asked before anything is received.", "", NO_BAR));
+    }
+
+    /** "12 of 270 MB · 14.2 MB/s · 18 s left". */
+    private static String progress(Speed speed, double done, double total, double secs) {
+        String s = (total < 0.1 ? mb(done) : total < 1000 ? num(done) : String.format(Locale.ROOT, "%.2f", done / 1000)) + " of " + mb(total);
+        double rate = speed.at(done, secs);
+        if (rate < 0.05) return s;
+        s += String.format(Locale.ROOT, " · %.1f MB/s", rate);
+        if (total > done) s += " · " + left((total - done) / rate) + " left";
+        return s;
+    }
+
+    private static String left(double secs) {
+        long s = Math.max(1, Math.round(secs));
+        return s < 90 ? s + " s" : (s + 30) / 60 + " min";
+    }
+
+    private String to() {
+        return target != null ? target : "the Apple device";
+    }
+
+    private String what() {
+        if (files.isEmpty()) return "Files";
+        return files.size() == 1 ? files.get(0) : files.size() + " files";
+    }
+
+    private static String mb(double mb) {
+        if (mb < 0.1) return String.format(Locale.ROOT, "%.0f KB", mb == 0 ? 0 : Math.max(mb * 1000, 1));
+        return mb < 1000 ? num(mb) + " MB" : String.format(Locale.ROOT, "%.2f GB", mb / 1000);
+    }
+
+    private static String num(double mb) {
+        return String.format(Locale.ROOT, mb < 10 ? "%.1f" : "%.0f", mb);
+    }
+
+    private static String shorten(String s, int most) {
+        return s.length() > most ? s.substring(0, most - 3) + "..." : s;
+    }
+
+    /** The engine's reasons start in lower case. */
+    private static String sentence(String s) {
+        return s.isEmpty() ? s : s.substring(0, 1).toUpperCase(Locale.ROOT) + s.substring(1);
+    }
+
+    /** Failed("reason") prints the reason as a Rust string literal. */
+    private static String unquote(String s) {
+        if (s == null) return "";
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) s = s.substring(1, s.length() - 1);
+        return s.replace("\\\"", "\"").replace("\\\\", "\\");
+    }
+}
