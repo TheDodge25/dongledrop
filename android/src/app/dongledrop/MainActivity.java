@@ -113,6 +113,12 @@ public class MainActivity extends Activity implements Engine.Watcher {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        engine.shown();
+    }
+
+    @Override
     protected void onStop() {
         engine.onScreen(false);
         engine.unwatch(this);
@@ -135,6 +141,10 @@ public class MainActivity extends Activity implements Engine.Watcher {
 
     private void menu(View at) {
         PopupMenu m = new PopupMenu(this, at);
+        m.getMenu().add(R.string.tile_add).setOnMenuItemClickListener(i -> {
+            ReceiveTile.add(this);
+            return true;
+        });
         m.getMenu().add(R.string.tools).setIntent(new Intent(this, ToolsActivity.class));
         m.getMenu().add(R.string.licences).setIntent(new Intent(this, LicencesActivity.class));
         m.show();

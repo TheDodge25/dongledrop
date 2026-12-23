@@ -1,6 +1,7 @@
 package app.dongledrop;
 
 import android.Manifest;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
@@ -161,6 +162,8 @@ final class Engine {
     Wake wake = Wake.ON;
     /** Android refused the background service: the transfer lasts only while the screen is on. */
     boolean needsScreen;
+    /** Receiving starts once the app's screen is up (asked for in Quick Settings). */
+    private boolean receiveOnceShown;
     /** Extra options for the engine, from the test tools. */
     String options = "";
     String hopArgs = "--channels 44,149 --bw 80 --hops 100 --dwell-ms 50 --mode full,fast,lean,lean+xtal,lean+rxpsel,lean+igi,lean+cck --interleave --dump";
@@ -285,6 +288,31 @@ final class Engine {
     boolean transferring() {
         return now != null && (now.phase == TransferStatus.Phase.MOVING || now.phase == TransferStatus.Phase.ASKING
                 || now.phase == TransferStatus.Phase.OFFERED);
+    }
+
+    /** Receiving is on, or starting. */
+    boolean receiving() {
+        return current != null && current.job == Job.RECEIVE && !current.stopped;
+    }
+
+    /**
+     * Whether receiving can be turned on with no screen of ours up: Android already lets the app
+     * use the adapter, and a notification can ask about what someone sends.
+     */
+    boolean canReceiveUnseen() {
+        UsbDevice d = adapter();
+        return d != null && usb.hasPermission(d) && c.getSystemService(NotificationManager.class).areNotificationsEnabled();
+    }
+
+    void receiveOnceShown() {
+        receiveOnceShown = true;
+    }
+
+    /** The app's main screen is up. */
+    void shown() {
+        if (!receiveOnceShown) return;
+        receiveOnceShown = false;
+        if (!transferring()) receive();
     }
 
     void receive() {

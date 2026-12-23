@@ -154,6 +154,96 @@ public class Flow {
         return "printf 'saved\\t" + id + "\\t%s\\n' \"" + path + "\"\n";
     }
 
+    /** The switch in Quick Settings, which counts how often it opened the app. */
+    public static class Tile extends ReceiveTile {
+        int opened;
+
+        @Override
+        void openApp() {
+            opened++;
+        }
+
+        String says() {
+            return getQsTile().getState() + " " + getQsTile().getSubtitle();
+        }
+    }
+
+    private Tile tile() {
+        Tile t = Robolectric.buildService(Tile.class).create().get();
+        t.onStartListening();
+        e = Engine.get(t);
+        return t;
+    }
+
+    private static final String READY = "echo 'ready: receiving as Pixel 8 Pro on [fe80::1]:8771 into /x'\n";
+
+    @Test
+    public void theTileTurnsReceivingOnAndOff() throws Exception {
+        Tile t = tile();
+        assertEquals("0 No adapter", t.says());
+        t.onClick();
+        assertNull(e.now);
+        plug(true);
+        t.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED));
+        until("plugged in", () -> t.says().equals("1 Receiving off"));
+        engine(READY + UNTIL_STOPPED);
+        t.onClick();
+        assertTrue(e.receiving());
+        assertEquals("2 Starting", t.says());
+        until("ready", () -> t.says().equals("2 Ready to receive"));
+        t.onClick();
+        assertEquals("2 Stopping", t.says());
+        t.onClick();
+        until("off", () -> t.says().equals("1 Receiving off"));
+        assertNull(e.now);
+        assertEquals(0, t.opened);
+        assertTrue(e.results.isEmpty());
+    }
+
+    /** A tap on the tile during a transfer, or with a question open, shows it and stops nothing. */
+    @Test
+    public void theTileNeverCutsATransferShort() throws Exception {
+        plug(true);
+        Tile t = tile();
+        engine(READY + request(1, "0.01", "", "a.txt") + "while [ ! -e \"$answers/accept-1\" ]; do sleep 0.05; done\necho 'accepted 1'\n"
+                + "echo 'receiving 1: 40% (0.01 MB) at 0.1 s'\n" + UNTIL_STOPPED);
+        t.onClick();
+        until("asked", () -> t.says().equals("2 Accept or decline?"));
+        assertNotNull("a notification asks", Shadows.shadowOf(t.getSystemService(NotificationManager.class)).getNotification(2));
+        t.onClick();
+        e.answer("1", true);
+        until("receiving", () -> t.says().equals("2 Receiving 40%"));
+        t.onClick();
+        assertEquals(2, t.opened);
+        assertTrue(in(TransferStatus.Phase.MOVING));
+        e.stop();
+        until("stopped", () -> e.now == null);
+    }
+
+    /** Where Android must ask for the adapter, or nothing could ask about a request, the app opens. */
+    @Test
+    public void theTileOpensTheAppWhereItIsNeeded() throws Exception {
+        plug(false);
+        Tile t = tile();
+        engine(READY + UNTIL_STOPPED);
+        t.onClick();
+        assertEquals(1, t.opened);
+        assertNull("not before the app is up", e.now);
+        plug(true);
+        Shadows.shadowOf(t.getSystemService(NotificationManager.class)).setNotificationsEnabled(false);
+        t.onClick();
+        assertEquals(2, t.opened);
+        assertNull(e.now);
+        open();
+        assertTrue(e.receiving());
+        until("ready", () -> in(TransferStatus.Phase.READY));
+        e.stop();
+        until("stopped", () -> e.now == null);
+        // Once: not again whenever the app comes up.
+        e.shown();
+        assertNull(e.now);
+    }
+
     /** Any name: the engine writes what would break its lines as %XX. */
     @Test
     public void savesFilesWithOddNames() throws Exception {
@@ -395,10 +485,10 @@ public class Flow {
     public void saysWhyTheEngineFailedAndTriesAgain() throws Exception {
         plug(true);
         open();
-        engine("echo 'error: the adapter went away'\nexit 1\n");
+        engine("echo 'error: the USB adapter was unplugged or stopped working'\nexit 1\n");
         e.receive();
         until("ended", () -> e.now == null);
-        assertEquals("The adapter went away", last().detail);
+        assertEquals("The USB adapter was unplugged or stopped working", last().detail);
         engine("exit 3\n");
         e.again(e.results.peek());
         assertTrue(e.results.isEmpty());

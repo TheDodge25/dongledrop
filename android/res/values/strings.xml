@@ -32,6 +32,19 @@
     <string name="busy_stop">Stop it and send</string>
     <string name="keep_open">Keep this screen open: Android didn\'t let the transfer run in the background.</string>
 
+    <string name="tile_add">Add to Quick Settings</string>
+    <string name="tile_there">The switch is already in Quick Settings.</string>
+    <string name="tile_by_hand">Android couldn\'t add it. You can add it yourself: open Quick Settings and tap the pencil.</string>
+    <string name="tile_off">Receiving off</string>
+    <string name="tile_no_adapter">No adapter</string>
+    <string name="tile_starting">Starting</string>
+    <string name="tile_on">Ready to receive</string>
+    <string name="tile_asked">Accept or decline?</string>
+    <string name="tile_receiving">Receiving %1$d%%</string>
+    <string name="tile_sending">Sending %1$d%%</string>
+    <string name="tile_stopping">Stopping</string>
+    <string name="tile_busy">Adapter in use</string>
+
     <string name="options_label">Extra options for sending and receiving</string>
     <string name="options_hint">For example: --to \"iPad name\" or --no-roam</string>
     <string name="hop_label">Hop test: how fast the adapter changes channel (receives only)</string>

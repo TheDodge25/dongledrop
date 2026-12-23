@@ -74,6 +74,7 @@ struct Ends {
     discovery: Discovery,
     target: Target,
     arrived: Arc<AtomicU64>,
+    wire: tokio::task::AbortHandle,
     _receiving: airdrop::Receiving,
 }
 
@@ -82,7 +83,7 @@ async fn ends(scratch: &Scratch, n: u8, per_ms: usize, lose_every: u64) -> Ends 
     let (net_a, addr_a, netif_a) = wirdrop::usernet::start([2, 0, 0, 0, n, 0x0a], 1450, true);
     let (net_b, addr_b, netif_b) = wirdrop::usernet::start([2, 0, 0, 0, n, 0x0b], 1450, true);
     let arrived = Arc::new(AtomicU64::new(0));
-    tokio::spawn(wire(netif_a, netif_b, per_ms, lose_every, arrived.clone()));
+    let wire = tokio::spawn(wire(netif_a, netif_b, per_ms, lose_every, arrived.clone())).abort_handle();
     let a = Interface {
         index: 0,
         addr: addr_a,
@@ -116,6 +117,7 @@ async fn ends(scratch: &Scratch, n: u8, per_ms: usize, lose_every: u64) -> Ends 
         discovery,
         target,
         arrived,
+        wire,
         _receiving: receiving,
     }
 }
@@ -251,4 +253,37 @@ async fn a_file_of_more_than_4_gb_arrives() {
         block[..8].copy_from_slice(&n.to_le_bytes());
         assert!(got == block, "block {n} arrived changed");
     }
+}
+
+/// The adapter is pulled out, or the person cancels, in the middle of an upload.
+#[test]
+fn a_send_cut_short_lets_the_process_end() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let scratch = Scratch::new("cut");
+    let source = scratch.0.join("film.bin");
+    std::fs::write(&source, noise(40_000_000)).unwrap();
+    rt.block_on(async {
+        let mut ends = ends(&scratch, 4, PER_MS, 0).await;
+        let payload = Payload::Files(vec![source]);
+        let (progress, mut sent) = mpsc::unbounded_channel();
+        let send = ends.discovery.send(&ends.target, &payload, Some(progress));
+        tokio::pin!(send);
+        loop {
+            tokio::select! {
+                r = &mut send => panic!("over already: {r:?}"),
+                event = ends.events.recv() => if let Some(ReceiverEvent::Request(request)) = event { request.accept() },
+                event = sent.recv() => if let Some(SendEvent::Progress(p)) = event && p.sent > 5_000_000 { break },
+            }
+        }
+        // The link goes first, as when the program ends.
+        ends.wire.abort();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    });
+    let start = std::time::Instant::now();
+    drop(rt);
+    assert!(start.elapsed() < Duration::from_secs(1), "took {:?} to end", start.elapsed());
 }

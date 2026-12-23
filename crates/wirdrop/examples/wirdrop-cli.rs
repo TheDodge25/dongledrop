@@ -203,8 +203,16 @@ fn parse() -> io::Result<Args> {
     Ok(a)
 }
 
-#[tokio::main]
-async fn main() -> io::Result<()> {
+fn main() -> io::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run());
+    // Dropping it instead would wait for its threads however long they take: a send that was
+    // cancelled, or lost the adapter, then stayed for another 5 s.
+    runtime.shutdown_timeout(Duration::from_millis(500));
+    result
+}
+
+async fn run() -> io::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with_ansi(false)

@@ -258,7 +258,7 @@ impl Link {
         if let Some(u) = &mut self.usbfwd
             && !u.is_running()
         {
-            return Some("usbfwd exited".into());
+            return Some("the USB adapter was unplugged or stopped working".into());
         }
         None
     }

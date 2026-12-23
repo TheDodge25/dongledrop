@@ -14,6 +14,8 @@ Movies/DongleDrop, and anything else to Download/DongleDrop.
 
 - Tested with a Pixel 8 Pro (Android 17), a TP-Link Archer T3U Nano (`2357:012e`, RTL8822BU) and an
   iPad. No other phone, adapter or Apple device has been tried with the app.
+- Receiving can be turned on in the app or with a switch in Quick Settings, which the app's menu
+  adds.
 - To receive, the Apple device sends with AirDrop as usual. To send, it needs AirDrop set to
   "Everyone for 10 Minutes".
 - The app needs Android 13 or later, on a 64-bit Arm phone.
@@ -36,8 +38,8 @@ Movies/DongleDrop, and anything else to Download/DongleDrop.
 4. The engine and the driver pass Wi-Fi frames to each other over UDP on 127.0.0.1.
 
 In the app, `Engine` starts these programs and keeps what every window shows, `TransferStatus` reads
-their output, `TransferService` keeps a transfer going in the background, and `Saver` files what was
-received. The engine puts each request to the app as a line of output, and the app answers with a
+their output, `TransferService` keeps a transfer going in the background, `ReceiveTile` is the
+switch in Quick Settings, and `Saver` files what was received. The engine puts each request to the app as a line of output, and the app answers with a
 file (`--answers`). The app also packs `hopbench`, which measures how fast the adapter changes
 channel; it is in the menu under Test tools and log, with the engine's log.
 
