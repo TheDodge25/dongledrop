@@ -90,6 +90,9 @@ nearby devices in it.
 - AirDrop's Everyone mode can't prove who a sender is, and a device can give itself any name. Accept
   only what you expect. A device that keeps asking is ignored for a few minutes, though one that
   changes its address can get around that.
+- The same goes for the device you send to: the connection is encrypted, but DongleDrop can't yet
+  check who is on the other end, so in Everyone mode someone nearby could pose as it or sit between
+  the two. Send to a device you can see is the right one, and prefer a quiet place over a crowd.
 - Data from other devices is treated as hostile: it is checked against strict limits, files can't be
   written outside their folder, and a transfer ends before it fills the phone's storage.
 - Other apps on the phone can't answer a request for you, read a file before it is saved, or have
