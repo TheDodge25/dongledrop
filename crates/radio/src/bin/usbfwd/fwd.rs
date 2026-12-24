@@ -59,6 +59,8 @@
 //!                                   지켜보다가 잠듦
 //!     USBFWD_UP_BATCH=0             USB 전송 하나의 프레임들을 데이터그램 하나로 묶지 않음
 //!     USBFWD_HIGHQOS=0              Windows의 전력 조절(EcoQoS)에서 빼지 않음
+//!     USBFWD_SENDERS=1              log every AirDrop sender heard, with its signal and how many of
+//!                                   its frames arrived damaged ([Senders])
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
@@ -71,6 +73,7 @@ use wirdrop_radio::radio::{AWDL_BSSID, C2h, RATE_CODES, Tuned, mac_str, rate_nam
 use wirdrop_radio::rtl8822b::{RXERR_MAC_DROP, RXERR_VHT_OK};
 use wirdrop_radio::{Config, Radio, RxFrame, TxFrame, TxRate, Usb, UsbId, rtl8922a};
 
+use crate::senders::Senders;
 use crate::sys::{self, pending, raise_thread, readable, sock_tune, wait};
 
 macro_rules! log {
@@ -340,6 +343,8 @@ struct Relay {
     /// send to our port, and would otherwise reach the air, or have the host's frames sent to it.
     peer: SocketAddr,
     last_rssi: AtomicI64,
+    /// USBFWD_SENDERS: who was heard since the last statistics, before any signal limit.
+    senders: Option<Mutex<Senders>>,
     last_rx_ns: AtomicI64,
     /// 마지막으로 PPDU가 끝난 것을 안 시각 (now_ns).
     eof_ns: AtomicI64,
@@ -841,6 +846,9 @@ impl Relay {
         if self.prev_ppdu.swap(p.ppdu_cnt, Relaxed) != p.ppdu_cnt {
             self.ppdu_bulk.store(false, Relaxed);
         }
+        if let Some(senders) = &self.senders {
+            senders.lock().unwrap().add(p);
+        }
         let ht = rate_streams(p.rate).is_some();
         if p.crc_err || p.icv_err {
             s.rx_bad.fetch_add(1, Relaxed);
@@ -1169,6 +1177,11 @@ impl Relay {
             g(&s.tx_vht),
             self.last_rssi.load(Relaxed)
         );
+        if let Some(senders) = &self.senders {
+            for line in std::mem::take(&mut *senders.lock().unwrap()).lines() {
+                log!("{line}");
+            }
+        }
         let moves = g(&s.moves);
         if let Some(avg) = g(&s.move_us).checked_div(moves) {
             log!(
@@ -1665,6 +1678,7 @@ fn run() -> io::Result<()> {
     let tx_ba = env_num::<u32>("USBFWD_TX_BA").unwrap_or(0) != 0;
     let ack_vo = env_num::<u32>("USBFWD_ACK_VO").unwrap_or(0) != 0;
     let bfee = env_num::<u32>("USBFWD_BFEE").unwrap_or(0) != 0;
+    let senders = env_num::<u32>("USBFWD_SENDERS").unwrap_or(0) != 0;
 
     let sock = bind_waiting(port)?;
     sock_tune(&sock);
@@ -1705,6 +1719,7 @@ fn run() -> io::Result<()> {
         country,
         usb_tx_agg,
         fast_hops: env_num::<u8>("USBFWD_FAST_HOPS").unwrap_or(1) != 0,
+        keep_damaged: senders,
         ..Config::default()
     };
     let mut radio = Radio::open(cfg.clone())?;
@@ -1714,6 +1729,7 @@ fn run() -> io::Result<()> {
         sock,
         peer: peer_addr,
         last_rssi: AtomicI64::new(-128),
+        senders: senders.then(Default::default),
         last_rx_ns: AtomicI64::new(0),
         eof_ns: AtomicI64::new(0),
         stats: Stats::default(),

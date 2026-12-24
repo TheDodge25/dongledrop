@@ -162,8 +162,8 @@ final class Engine {
     Wake wake = Wake.ON;
     /** Android refused the background service: the transfer lasts only while the screen is on. */
     boolean needsScreen;
-    /** Extra options for the engine, from the test tools. */
-    String options = "";
+    /** Extra options for the engine, from the test tools. This test version starts with no signal limit. */
+    String options = "--any-signal --log-senders";
     String hopArgs = "--channels 44,149 --bw 80 --hops 100 --dwell-ms 50 --mode full,fast,lean,lean+xtal,lean+rxpsel,lean+igi,lean+cck --interleave --dump";
 
     /** The newest job, running, waiting for the one before it, or for access to the adapter. */

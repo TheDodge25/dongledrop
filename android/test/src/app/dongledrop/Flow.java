@@ -556,7 +556,7 @@ public class Flow {
         LicencesActivity l = Robolectric.buildActivity(LicencesActivity.class).create().start().resume().visible().get();
         ListAdapter all = ((ListView) l.findViewById(R.id.list)).getAdapter();
         TextView version = l.findViewById(R.id.text);
-        assertTrue(version.getText().toString(), version.getText().toString().matches("DongleDrop [0-9.]+\n(?s).*"));
+        assertTrue(version.getText().toString(), version.getText().toString().matches("DongleDrop [0-9.]+[a-z-]*\n(?s).*"));
         StringBuilder titles = new StringBuilder();
         for (int i = 1; i < all.getCount(); i++) {
             String[] s = all.getItem(i).toString().split("\n", 2);

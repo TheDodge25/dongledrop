@@ -24,6 +24,9 @@
 //! --air-in-flight N (Android, Linux): frames on their way to the radio at most before our data
 //! waits (LinkConfig::air_in_flight; default 128, 0 = no limit).
 //! --no-follow-far (Android, Linux): don't follow the peer into the other 80 MHz.
+//! --any-signal: take on devices however weakly they are heard (default: -80 dBm or stronger).
+//! --log-senders: every 10 seconds, log each AirDrop sender in range with its signal, damaged frames
+//! included.
 //!
 //! 옵션: --name NAME (기본: 컴퓨터 이름), --usbfwd PATH, --wintun PATH, --state DIR, --apple-id
 //! DIR|none, --channel N, --no-tx-ampdu (상대에게 Block Ack 세션과 A-MPDU 안 씀), --rx-stbc (STBC
@@ -103,6 +106,10 @@ struct Args {
     /// The app sends the BLE wake advert itself (Android): don't try to, and knock as if we did.
     wake_external: bool,
     air_in_flight: Option<u64>,
+    /// Take on devices however weakly they are heard (Tuning::rssi_threshold).
+    any_signal: bool,
+    /// Log every AirDrop sender usbfwd hears, damaged frames included (USBFWD_SENDERS).
+    log_senders: bool,
 }
 
 fn bad(msg: impl Into<String>) -> io::Error {
@@ -145,6 +152,8 @@ fn parse() -> io::Result<Args> {
         data_vht: None,
         wake_external: false,
         air_in_flight: None,
+        any_signal: false,
+        log_senders: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -176,6 +185,8 @@ fn parse() -> io::Result<Args> {
             "--data-vht" => a.data_vht = Some(value()?),
             "--wake-external" => a.wake_external = true,
             "--files-socket" => a.files_socket = Some(value()?),
+            "--any-signal" => a.any_signal = true,
+            "--log-senders" => a.log_senders = true,
             "--air-in-flight" => a.air_in_flight = Some(value()?.parse().map_err(|_| bad("--air-in-flight N"))?),
             s if s.starts_with("--") => return Err(bad(format!("unknown option {s}"))),
             s if a.cmd.is_empty() => a.cmd = s.to_string(),
@@ -241,6 +252,12 @@ async fn run() -> io::Result<()> {
     config.tuning.follow_far &= args.follow_far;
     config.tuning.rx_stbc = args.rx_stbc;
     config.tuning.beamformee = args.beamformee;
+    if args.any_signal {
+        config.tuning.rssi_threshold = None;
+    }
+    if args.log_senders {
+        config.usbfwd.env.push(("USBFWD_SENDERS".into(), "1".into()));
+    }
     // Unicast data at a VHT rate across the whole 80 MHz, as the pure TCP ACKs already go. Left
     // unset, it went out as 54 Mbit/s legacy OFDM on the primary 20 MHz only, retried at that rate:
     // an iPad close by missed half our TLS and HTTP answers (9 of 18 sampled frames failed) while

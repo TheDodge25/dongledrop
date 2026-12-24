@@ -87,6 +87,9 @@ pub struct Config {
     /// that differ ([hop::plan_lean]), about 5 ms on the phone (hopbench, 80 MHz, 44 <-> 149: p50
     /// 5.1 ms, p95 11.2 ms) against 90 ms for a channel switch and IQK, more than an AWDL slot.
     pub fast_hops: bool,
+    /// RTL8822B: hand over frames that arrived damaged too ([RxFrame::crc_err]), which the chip
+    /// otherwise drops by itself.
+    pub keep_damaged: bool,
 }
 
 impl Default for Config {
@@ -105,6 +108,7 @@ impl Default for Config {
             country: None,
             usb_tx_agg: rtl8922a::TxAgg::new(16, 20 << 10),
             fast_hops: true,
+            keep_damaged: false,
         }
     }
 }
@@ -400,7 +404,7 @@ impl Radio {
         r.w8(REG_BCN_CTRL, (BIT_EN_BCN_FUNCTION | BIT_DIS_TSF_UDT) as u8)?;
         // 채널의 모든 것을 FCS와 PHY 상태와 함께 받습니다 (거르는 것은 중계기).
         let rcr = BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_APP_PHYSTS | BIT_VHT_DACK | BIT_HTC_LOC_CTRL | BIT_AAP | BIT_APM | BIT_AM | BIT_AB;
-        r.w32(REG_RCR, rcr)?;
+        r.w32(REG_RCR, if cfg.keep_damaged { rcr | BIT_ACRC32 } else { rcr })?;
         r.w16(REG_RXFLTMAP0, 0xffff)?;
         r.w16(REG_RXFLTMAP1, 0xffff)?;
         r.w16(REG_RXFLTMAP2, 0xffff)?;
