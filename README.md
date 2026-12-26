@@ -88,7 +88,7 @@ opens the app.
 | What you see | What to try |
 |---|---|
 | "Plug in the USB Wi-Fi adapter to start", though it is plugged in | Unplug it and plug it back in, and tap OK if Android asks. Check that it is [one of these models](#what-you-need). |
-| The Apple device doesn't show up when you send | Set AirDrop to Everyone for 10 Minutes again, as the time may be over. Keep its screen on, and Bluetooth on at both ends. Version 1.0.0 also misses some iPhones: the code here finds them, so [build it](#building) yourself. |
+| The Apple device doesn't show up when you send | Set AirDrop to Everyone for 10 Minutes again, as the time may be over. Keep its screen on, and Bluetooth on at both ends. Version 1.0.0 misses some iPhones, so update if you still have it. |
 | Your phone doesn't show up on the Apple device | Check that DongleDrop says "Ready to receive". |
 | A transfer is slow or stops | Bring the two devices closer together. |
 
