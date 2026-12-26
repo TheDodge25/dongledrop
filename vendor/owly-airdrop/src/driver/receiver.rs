@@ -77,6 +77,10 @@ pub struct Request {
     /// (proto::apple_id::verified_account), or None. Only this says who sent it: the record in
     /// the /Ask alone could be anyone's.
     pub account: Option<String>,
+    /// The Apple ID the sender's TLS client certificate alone proves (proto::verify::tls_account):
+    /// Apple issued it, and only that account's devices have its key. Enough to tell whether it's
+    /// the same account as another time.
+    pub tls_account: Option<String>,
     reply: oneshot::Sender<Answer>,
 }
 
@@ -428,6 +432,7 @@ impl Task {
                             peer: self.peer,
                             ask,
                             account,
+                            tls_account: peer_account.clone(),
                             reply,
                         };
                         // Nobody listening, or too busy: the prompt goes

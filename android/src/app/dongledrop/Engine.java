@@ -558,6 +558,16 @@ final class Engine {
                 why, r.again()))));
     }
 
+    /** What the engine keeps from one run to the next (its --state). */
+    private static File stateDir(Context c) {
+        return new File(c.getFilesDir(), "state");
+    }
+
+    /** The devices someone accepted from, as the engine remembers them. It looks each time, so this can be deleted. */
+    static File acceptedDevices(Context c) {
+        return new File(stateDir(c), "accepted-devices");
+    }
+
     private File stopFile() {
         return new File(c.getCacheDir(), "airdrop.stop");
     }
@@ -762,7 +772,7 @@ final class Engine {
         }
         cmd.addAll(Arrays.asList("--fd-stdin",
                 "--usbfwd", lib + "/libusbfwd.so",
-                "--state", new File(c.getFilesDir(), "state").getAbsolutePath(),
+                "--state", stateDir(c).getAbsolutePath(),
                 "--save", savedTo().getAbsolutePath(),
                 "--name", Build.MODEL,
                 "--stop-file", stopFile().getAbsolutePath()));

@@ -224,6 +224,18 @@
                     android:layout_marginTop="10dp" />
             </LinearLayout>
 
+            <TextView
+                android:id="@+id/caution"
+                style="@style/Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:accessibilityLiveRegion="polite"
+                android:background="@drawable/warning"
+                android:padding="16dp"
+                android:textColor="@color/on_warning"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/offer"
                 android:layout_width="match_parent"

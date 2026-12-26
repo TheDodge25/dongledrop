@@ -39,6 +39,7 @@ use tokio::sync::mpsc;
 use wirdrop::FirewallRules;
 use wirdrop::airdrop::{self, AskRequest, Offer, Payload, ReceiverEvent, Request, SendEvent};
 use wirdrop::config::DEFAULT_CHANNEL;
+use wirdrop::known::{Known, Standing};
 use wirdrop::{Discovered, Discovery, Identity, Link, LinkConfig, Profile, State};
 
 /// The unicast data rate without --data-vht (NSS/MCS): one stream, 64-QAM 2/3, across the whole
@@ -385,17 +386,30 @@ fn offer_summary(offer: &Offer) -> (&'static str, usize, String, u64) {
 }
 
 /// A request for the app: `request`, ID, `files` or `links`, how many, MB, the MB free if they
-/// don't fit (else empty), the sender's name and model, and the first names (or links).
-fn request_line(id: u64, ask: &AskRequest, no_room: Option<u64>) -> String {
+/// don't fit (else empty), the sender's name and model, the first names (or links), and whether we
+/// know the sender ([standing_word]).
+fn request_line(id: u64, ask: &AskRequest, no_room: Option<u64>, standing: Standing) -> String {
     let (kind, count, names, total) = offer_summary(&ask.offer);
     format!(
-        "request\t{id}\t{kind}\t{count}\t{:.2}\t{}\t{}\t{}\t{}",
+        "request\t{id}\t{kind}\t{count}\t{:.2}\t{}\t{}\t{}\t{}\t{}",
         total as f64 / 1e6,
         no_room.map_or(String::new(), |free| format!("{:.2}", free as f64 / 1e6)),
         one_line(&ask.sender_computer_name),
         one_line(&ask.sender_model_name),
-        one_line(&names)
+        one_line(&names),
+        standing_word(standing)
     )
+}
+
+/// `known`: something was accepted before from this name and Apple account; `other`: from this name,
+/// but another account; `unproven`: from this name, and this device proves no account. Else empty.
+fn standing_word(standing: Standing) -> &'static str {
+    match standing {
+        Standing::New => "",
+        Standing::Known => "known",
+        Standing::Other => "other",
+        Standing::Unproven => "unproven",
+    }
 }
 
 /// Whether `total` bytes fit in `dir` with some storage left; if not, how many would.
@@ -464,6 +478,7 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
     // Requests the app hasn't answered yet, by ID, with their sizes.
     let mut pending: std::collections::BTreeMap<u64, (Request, u64)> = Default::default();
     let mut refused = Refused::default();
+    let known = Known::new(&args.state);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut answers = tokio::time::interval(ANSWERS_EVERY);
     answers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -478,7 +493,12 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
                         continue;
                     }
                     let (.., total) = offer_summary(&request.ask.offer);
-                    say!("{}", request_line(request.id, &request.ask, no_room(&args.save, total)));
+                    let standing = known.standing(&request.ask.sender_computer_name, request.tls_account.as_deref());
+                    let standing = standing.unwrap_or_else(|e| {
+                        say!("can't tell whether we know the sender: {e}");
+                        Standing::New
+                    });
+                    say!("{}", request_line(request.id, &request.ask, no_room(&args.save, total), standing));
                     if args.accept_all {
                         accept(args, &mut transfers, request, total);
                     } else if args.answers.is_some() {
@@ -542,6 +562,11 @@ async fn receive(args: &Args, link: &mut Link, identity: &Identity, profile: &Pr
                     let Some((request, total)) = pending.remove(&id) else { continue };
                     if yes {
                         refused.forget(*request.peer.ip());
+                        if let Some(account) = &request.tls_account
+                            && let Err(e) = known.accepted(&request.ask.sender_computer_name, account)
+                        {
+                            say!("can't remember the sender: {e}");
+                        }
                         accept(args, &mut transfers, request, total);
                     } else {
                         refused.add(*request.peer.ip(), Instant::now());
@@ -753,12 +778,12 @@ mod tests {
     #[test]
     fn a_request_is_one_line_whatever_the_sender_is_called() {
         let evil = "Mum\nreceived 1: 1 file(s), 1 MB in 1 s\n  /data/key\tx\u{202e}gpj";
-        let line = request_line(7, &ask(evil, &[("a\r\nb.txt", Some(1_500_000)), ("c", None)]), None);
-        assert_eq!(line.split('\t').count(), 9);
+        let line = request_line(7, &ask(evil, &[("a\r\nb.txt", Some(1_500_000)), ("c", None)]), None, Standing::Other);
+        assert_eq!(line.split('\t').count(), 10);
         assert!(!line.contains(['\n', '\r', '\u{202e}']));
         assert_eq!(
             line,
-            "request\t7\tfiles\t2\t1.50\t\tMum received 1: 1 file(s), 1 MB in 1 s   /data/key x gpj\tiPad\ta  b.txt, c"
+            "request\t7\tfiles\t2\t1.50\t\tMum received 1: 1 file(s), 1 MB in 1 s   /data/key x gpj\tiPad\ta  b.txt, c\tother"
         );
     }
 

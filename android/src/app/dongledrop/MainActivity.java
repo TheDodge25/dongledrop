@@ -45,7 +45,7 @@ public class MainActivity extends Activity implements Engine.Watcher {
     private static final int ASK_BLUETOOTH = 4;
 
     private Engine engine;
-    private TextView adapter, heading, detail, figures, hint, warning;
+    private TextView adapter, heading, detail, figures, hint, warning, caution;
     private View idle, send, receive, busy, recent, offer, wake;
     private LinearLayout receivers, results;
     private ProgressBar bar;
@@ -83,6 +83,7 @@ public class MainActivity extends Activity implements Engine.Watcher {
         decline = findViewById(R.id.decline);
         wake = findViewById(R.id.wake);
         warning = findViewById(R.id.warning);
+        caution = findViewById(R.id.caution);
         fix = findViewById(R.id.fix);
         recent = findViewById(R.id.recent);
         results = findViewById(R.id.results);
@@ -319,6 +320,7 @@ public class MainActivity extends Activity implements Engine.Watcher {
 
         boolean offered = n.phase == TransferStatus.Phase.OFFERED;
         offer.setVisibility(offered ? View.VISIBLE : View.GONE);
+        text(caution, n.caution);
         if (offered) {
             accept.setVisibility(n.fits ? View.VISIBLE : View.GONE);
             // The question on screen as it is tapped, not one that came up since.

@@ -150,11 +150,12 @@ public class TransferService extends Service {
                 return;
             }
             channels(c);
+            String text = now.caution.isEmpty() ? now.detail : now.caution + "\n" + now.detail;
             Notification.Builder b = new Notification.Builder(c, CHANNEL_REQUESTS)
                     .setSmallIcon(R.drawable.ic_notify)
                     .setContentTitle(now.heading)
-                    .setContentText(now.detail.replace('\n', ' '))
-                    .setStyle(new Notification.BigTextStyle().bigText(now.detail))
+                    .setContentText(text.replace('\n', ' '))
+                    .setStyle(new Notification.BigTextStyle().bigText(text))
                     .setContentIntent(openApp(c))
                     .setCategory(Notification.CATEGORY_MESSAGE)
                     .addAction(answer(c, "Decline", id, false));

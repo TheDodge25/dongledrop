@@ -1,7 +1,9 @@
 package app.dongledrop;
 
 import android.os.Bundle;
+import android.view.View;
 import android.widget.Switch;
+import android.widget.Toast;
 
 /** What people can choose about the app. Each choice counts at once, and is kept. */
 public class SettingsActivity extends SubScreen {
@@ -12,5 +14,12 @@ public class SettingsActivity extends SubScreen {
         Switch closes = findViewById(R.id.tile_closes);
         closes.setChecked(ReceiveTile.closes(this));
         closes.setOnCheckedChangeListener((v, on) -> ReceiveTile.setCloses(this, on));
+        View forget = findViewById(R.id.forget);
+        forget.setVisibility(Engine.acceptedDevices(this).exists() ? View.VISIBLE : View.GONE);
+        forget.setOnClickListener(v -> {
+            if (!Engine.acceptedDevices(this).delete()) return;
+            forget.setVisibility(View.GONE);
+            Toast.makeText(this, R.string.forgotten, Toast.LENGTH_SHORT).show();
+        });
     }
 }

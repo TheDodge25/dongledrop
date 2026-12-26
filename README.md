@@ -87,9 +87,13 @@ nearby devices in it.
   and collects nothing. It has Android's internet permission because its own parts talk to each other
   over the phone's internal network, which Android counts as internet access.
 - Nothing is received until you accept it.
-- AirDrop's Everyone mode can't prove who a sender is, and a device can give itself any name. Accept
-  only what you expect. A device that keeps asking is ignored for a few minutes, though one that
-  changes its address can get around that.
+- A device can give itself any name, so accept only what you expect. DongleDrop remembers the devices
+  you accept, by their name and the Apple account they prove, and warns you when a different one uses
+  the same name. It can't tell you whose device it is the first time, or warn about a name that only
+  looks alike. It keeps fingerprints of the name and the account, on the phone only, and **Settings**
+  in the app's menu has a button to forget them.
+- A device that keeps asking is ignored for a few minutes, though one that changes its address can
+  get around that.
 - The same goes for the device you send to: the connection is encrypted, but DongleDrop can't yet
   check who is on the other end, so in Everyone mode someone nearby could pose as it or sit between
   the two. Send to a device you can see is the right one, and prefer a quiet place over a crowd.

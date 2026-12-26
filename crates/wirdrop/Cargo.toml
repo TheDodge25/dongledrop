@@ -11,6 +11,7 @@ publish = false
 owly-awdl = { path = "../../vendor/owly-awdl", features = ["driver"] }
 owly-airdrop = { path = "../../vendor/owly-airdrop", features = ["mdns"] }
 getrandom = "0.3"
+ring = { version = "0.17", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "fs", "io-util"] }
 tracing = "0.1"

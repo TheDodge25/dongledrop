@@ -77,13 +77,15 @@ public class Shots {
                 "outcome: Failed(\"timed out\") after 9.0 s");
 
         s = status(false);
-        say(s, "request\t9\tfiles\t1\t3.40\t\tLiving room iPad\tiPad\tDrawing 2.png", "accepted 9",
+        say(s, "request\t9\tfiles\t1\t3.40\t\tLiving room iPad\tiPad\tDrawing 2.png\t", "accepted 9",
                 "failed 9: peer closed connection without sending TLS close_notify: https://docs.rs/");
         say(s, "ready: receiving as Pixel 8 Pro on [fe80::1]:8771 into /x");
         shot(a, "6-ready" + kind);
-        say(s, "request\t1\tfiles\t1\t46.03\t\tLiving room iPad\tiPad\tGarden.mp4");
+        say(s, "request\t1\tfiles\t1\t46.03\t\tLiving room iPad\tiPad\tGarden.mp4\tother");
+        shot(a, "7-asked-careful" + kind);
+        say(s, "declined 1", "request\t1\tfiles\t1\t46.03\t\tLiving room iPad\tiPad\tGarden.mp4\tknown");
         shot(a, "7-asked" + kind);
-        say(s, "request\t2\tfiles\t3\t5230.00\t1840.00\tAnna's iPhone\tiPhone\tFilm.mov, Film 2.mov, Notes.pdf", "accepted 1");
+        say(s, "request\t2\tfiles\t3\t5230.00\t1840.00\tAnna's iPhone\tiPhone\tFilm.mov, Film 2.mov, Notes.pdf\t", "accepted 1");
         shot(a, "7b-no-room" + kind);
         say(s, "declined 2", "receiving 1: 20% (9.20 MB) at 1.2 s", "receiving 1: 62% (28.50 MB) at 3.3 s");
         shot(a, "7c-receiving" + kind);
@@ -96,6 +98,8 @@ public class Shots {
 
         for (String l : new String[]{"$ libwirdrop.so receive --fd-stdin", "ready: receiving as Pixel 8 Pro", "exit 0"}) e.say(l);
         ShadowLooper.idleMainLooper();
+        Engine.acceptedDevices(a).getParentFile().mkdirs();
+        Engine.acceptedDevices(a).createNewFile();
         shot(Robolectric.buildActivity(SettingsActivity.class).create().start().resume().visible().get(), "9-settings" + kind);
         shot(Robolectric.buildActivity(ToolsActivity.class).create().start().resume().visible().get(), "9a-tools" + kind);
         shot(Robolectric.buildActivity(LicencesActivity.class).create().start().resume().visible().get(), "9b-licences" + kind);

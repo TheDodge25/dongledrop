@@ -64,16 +64,17 @@ final class TransferStatus {
         final String heading, detail, figures;
         /** 0 to 100, MOVING or NO_BAR. */
         final int percent;
-        /** OFFERED: which request the answer is for, and whether what it offers fits. */
-        final String request;
+        /** OFFERED: which request the answer is for, whether what it offers fits, and what to be careful about, if anything. */
+        final String request, caution;
         final boolean fits;
 
         Now(Phase phase, String heading, String detail, String figures, int percent) {
-            this(phase, heading, detail, figures, percent, null, true);
+            this(phase, heading, detail, figures, percent, null, true, "");
         }
 
-        Now(Phase phase, String heading, String detail, String figures, int percent, String request, boolean fits) {
+        Now(Phase phase, String heading, String detail, String figures, int percent, String request, boolean fits, String caution) {
             this.request = request;
+            this.caution = caution;
             this.fits = fits;
             this.phase = phase;
             this.heading = heading;
@@ -145,7 +146,7 @@ final class TransferStatus {
         /** As shown last, for when another transfer ends first. */
         Now now;
 
-        /** From the engine's line: request, ID, files or links, how many, MB, MB free if short, sender, model, names. */
+        /** From the engine's line: request, ID, files or links, how many, MB, MB free if short, sender, model, names, whether it knows the sender. */
         Incoming(String[] f) {
             links = f[2].equals("links");
             int count = Integer.parseInt(f[3]);
@@ -156,8 +157,12 @@ final class TransferStatus {
             String detail = names + (count > 5 ? ", ..." : "") + (links ? "" : "\n" + mb(mb));
             boolean fits = f[5].isEmpty();
             if (!fits) detail += ". That doesn't fit: this phone has room for " + mb(Double.parseDouble(f[5])) + ".";
+            if (f[9].equals("known")) detail += "\nYou've accepted files from it before.";
+            String caution = f[9].equals("other") ? "Careful: you've accepted files from a device with this name before, but this one belongs to a different Apple account."
+                    : f[9].equals("unproven") ? "Careful: you've accepted files from a device with this name before, but this one doesn't prove that it's the same."
+                    : "";
             now = new Now(Phase.OFFERED, sender + " wants to send you " + (links ? count == 1 ? "a link" : "links" : count == 1 ? "a file" : count + " files"),
-                    detail, "", NO_BAR, f[1], fits);
+                    detail, "", NO_BAR, f[1], fits, caution);
         }
 
         void accepted() {
@@ -267,7 +272,7 @@ final class TransferStatus {
             ready();
         } else if (line.startsWith("request\t")) {
             String[] f = line.split("\t", -1);
-            if (f.length != 9) return;
+            if (f.length != 10) return;
             incoming.put(f[1], new Incoming(f));
             ready();
         } else if (line.startsWith("saved\t")) {

@@ -17,6 +17,7 @@ import android.content.Intent;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
+import android.view.View;
 import android.widget.ListAdapter;
 import android.widget.ListView;
 import android.widget.Switch;
@@ -150,7 +151,11 @@ public class Flow {
 
     /** The engine's line for a request for one file. */
     private static String request(int id, String mb, String free, String name) {
-        return "printf 'request\\t" + id + "\\tfiles\\t1\\t" + mb + "\\t" + free + "\\tiPad\\tiPad\\t" + name + "\\n'\n";
+        return request(id, mb, free, name, "");
+    }
+
+    private static String request(int id, String mb, String free, String name, String standing) {
+        return "printf 'request\\t" + id + "\\tfiles\\t1\\t" + mb + "\\t" + free + "\\tiPad\\tiPad\\t" + name + "\\t" + standing + "\\n'\n";
     }
 
     private static final String RECEIVED = "echo 'received 1: 1 file(s), 0.01 MB in 0.2 s (1 Mbit/s)'\n";
@@ -467,6 +472,49 @@ public class Flow {
         until("stopped", () -> e.now == null);
     }
 
+    /** A device that uses an accepted one's name is still for the person to judge, but never without a warning. */
+    @Test
+    public void warnsOfAnotherDeviceWithTheSameName() throws Exception {
+        plug(true);
+        open();
+        engine(READY + request(1, "0.01", "", "a.txt", "other") + "while [ ! -e \"$answers/decline-1\" ]; do sleep 0.05; done\necho 'declined 1'\n"
+                + request(2, "0.01", "", "b.txt", "unproven") + "while [ ! -e \"$answers/decline-2\" ]; do sleep 0.05; done\necho 'declined 2'\n"
+                + request(3, "0.01", "", "c.txt", "known") + UNTIL_STOPPED);
+        e.receive();
+        until("asked", () -> in(TransferStatus.Phase.OFFERED));
+        TextView caution = a.findViewById(R.id.caution);
+        assertTrue(caution.isShown());
+        assertTrue(caution.getText().toString(), caution.getText().toString().endsWith("belongs to a different Apple account."));
+        assertTrue(a.findViewById(R.id.accept).isShown());
+        e.onScreen(false);
+        for (String key : new String[]{Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT}) {
+            assertTrue(key, question().extras.getCharSequence(key).toString().startsWith("Careful: "));
+        }
+        e.onScreen(true);
+        e.answer("1", false);
+        until("asked again", () -> in(TransferStatus.Phase.OFFERED) && "2".equals(e.now.request));
+        assertTrue(caution.getText().toString(), caution.isShown() && caution.getText().toString().endsWith("doesn't prove that it's the same."));
+        e.answer("2", false);
+        until("asked by a known one", () -> in(TransferStatus.Phase.OFFERED) && "3".equals(e.now.request));
+        assertFalse(caution.isShown());
+        assertEquals("c.txt\n10 KB\nYou've accepted files from it before.", e.now.detail);
+        e.stop();
+        until("stopped", () -> e.now == null);
+        assertFalse(caution.isShown());
+    }
+
+    @Test
+    public void forgetsAcceptedDevices() throws Exception {
+        assertFalse(Robolectric.buildActivity(SettingsActivity.class).setup().get().findViewById(R.id.forget).isShown());
+        File kept = Engine.acceptedDevices(RuntimeEnvironment.getApplication());
+        assertTrue(kept.getParentFile().mkdirs());
+        Files.writeString(kept.toPath(), "x y\n");
+        View forget = Robolectric.buildActivity(SettingsActivity.class).setup().get().findViewById(R.id.forget);
+        assertTrue(forget.isShown());
+        forget.performClick();
+        assertFalse(kept.exists() || forget.isShown());
+    }
+
     /** Said once for all the requests the engine declines by itself. */
     @Test
     public void aDeviceThatKeepsAskingIsNamedOnce() throws Exception {
@@ -502,7 +550,7 @@ public class Flow {
     }
 
     private static String receiving(String why) {
-        return told(false, "request\t1\tfiles\t1\t46.03\t\tAnna's iPad\tiPad\ta.mp4", "accepted 1", "failed 1: " + why);
+        return told(false, "request\t1\tfiles\t1\t46.03\t\tAnna's iPad\tiPad\ta.mp4\t", "accepted 1", "failed 1: " + why);
     }
 
     private static String sending(String outcome) {
