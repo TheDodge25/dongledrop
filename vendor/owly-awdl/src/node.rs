@@ -170,6 +170,14 @@ pub struct Config {
     /// up to 5 of its 16 slots on 149 while we sent to it, slots a radio that takes 90 ms to
     /// move between the two (longer than a slot) loses, and loses the frames it sends into them.
     pub far_hop_us: u64,
+    /// With [Config::roam], for a [Presence::Fixed] radio that moves between two 80 MHz well within
+    /// a slot: slots, each with a channel, to spend there if it's in another 80 MHz than our own,
+    /// while no transfer runs. Not every Apple device uses both 44 and 149: an iPhone was seen with
+    /// 44 only, `[44, 44, 44, 0, 0, 0, 0, 0, 6, 44, 44, 0, 0, 0, 0, 0]`, which a radio staying on
+    /// 149 never hears, and others have 149 in the same slots. Multicast goes out on both channels,
+    /// and a peer that sends to us with no slot in our 80 MHz moves our own channel to its.
+    /// Empty: always on our own channel.
+    pub visit: Vec<(usize, Channel)>,
 }
 
 impl Config {
@@ -198,6 +206,7 @@ impl Config {
             follow: Vec::new(),
             roam: Vec::new(),
             far_hop_us: 0,
+            visit: Vec::new(),
         }
     }
 }
@@ -257,6 +266,10 @@ const ECHO_US: u64 = 3_000_000;
 /// The echoes' identifier and payload.
 const ECHO_ID: u16 = 0x4f77;
 const ECHO_PAYLOAD: &[u8] = b"owly";
+/// How far [Config::visit]'s slots move each time round while nobody is heard. Apple devices are on
+/// a 5 GHz channel in two runs of slots, 2 and 3 long when idle: with 5, one is met within 5 rounds
+/// wherever its schedule is, 2 on average; with 1, it could take 7.
+const VISIT_STEP: usize = 5;
 /// Packets waiting longer than this for their slot are dropped.
 const PACKET_EXPIRY_US: u64 = 2_000_000;
 /// A held SYN waits this long for its peer to turn valid.
@@ -357,6 +370,10 @@ pub struct Node {
     peers: BTreeMap<MacAddr, Peer>,
     unicast: VecDeque<Queued>,
     multicast: VecDeque<Queued>,
+    /// A copy of each for the slots [Config::visit] spends in the other 80 MHz.
+    multicast_away: VecDeque<Queued>,
+    /// A transfer runs with a peer that has slots in our own 80 MHz: no [Config::visit].
+    busy: bool,
     held: VecDeque<Queued>,
     seq: u16,
     awdl_seq: u16,
@@ -414,6 +431,8 @@ impl Node {
             peers: BTreeMap::new(),
             unicast: VecDeque::new(),
             multicast: VecDeque::new(),
+            multicast_away: VecDeque::new(),
+            busy: false,
             held: VecDeque::new(),
             seq: 0,
             awdl_seq: 0,
@@ -811,6 +830,12 @@ impl Node {
             return;
         }
         let queue = if packet.dst.is_multicast() {
+            if self.visits() {
+                if self.multicast_away.len() == MULTICAST_QUEUE {
+                    self.multicast_away.pop_front();
+                }
+                self.multicast_away.push_back(Queued { packet: packet.clone(), at: now });
+            }
             if self.multicast.len() == MULTICAST_QUEUE {
                 self.multicast.pop_front();
                 self.stats.dropped_queue_full += 1;
@@ -924,6 +949,7 @@ impl Node {
         let before = self.unicast.len() + self.multicast.len();
         self.unicast.retain(|q| !expired(q, PACKET_EXPIRY_US));
         self.multicast.retain(|q| !expired(q, PACKET_EXPIRY_US));
+        self.multicast_away.retain(|q| !expired(q, PACKET_EXPIRY_US));
         self.stats.dropped_expired += (before - self.unicast.len() - self.multicast.len()) as u64;
         self.held.retain(|q| !expired(q, SYN_HOLD_US));
         let ranking = self.cfg.radio.presence.ranking();
@@ -931,7 +957,7 @@ impl Node {
             self.peers.values().filter(|p| p.valid).map(|p| &p.election),
             ranking,
         );
-        self.adopt_sequence();
+        self.adopt_sequence(now);
     }
 
     /// [Config::roam]: moves our own channel to the 80 MHz where the peer sending to us (the one
@@ -958,12 +984,16 @@ impl Node {
             None => Some(self.origin),
         };
         let home = self.cfg.radio.channel;
-        // Another 80 MHz only for a transfer. An iPad on a Wi-Fi network on 44, idle, has 44 in
-        // four slots and 149 in two: with us on 44 it held its connection requests for 7 to 11 s
-        // (they came 7 or 8 copies at once) three times in seven, and once never sent them in 17 s
-        // ("Waiting"); with us on 149 all four came at once.
+        // A peer with no slot in the 80 MHz we started in hears us only in the slots we visit it in
+        // ([Config::visit]): we go to it as soon as it talks to us, and stay while it does.
+        let elsewhere = !self.cfg.visit.is_empty()
+            && peer.and_then(|p| p.sequence).is_some_and(|theirs| !self.meets(&theirs, self.origin));
+        // For the others, another 80 MHz only for a transfer. An iPad on a Wi-Fi network on 44,
+        // idle, has 44 in four slots and 149 in two: with us on 44 it held its connection requests
+        // for 7 to 11 s (they came 7 or 8 copies at once) three times in seven, and once never sent
+        // them in 17 s ("Waiting"); with us on 149 all four came at once.
         let transfer = peer.is_some_and(|p| p.bulk.is_some_and(|(t, n)| n >= FOLLOW_BULK && now.since(t) < ROAM_TRANSFER_IDLE_US));
-        let to = if transfer {
+        let to = if transfer || elsewhere {
             to
         } else if !same_block(&self.cfg.roam, home, self.origin) {
             Some(self.origin)
@@ -1012,7 +1042,7 @@ impl Node {
     /// if none would be left on our own channel, slot 10 (where Apple devices meet on it) stays,
     /// so the others keep hearing us.
     fn service_follow(&mut self, now: Time, out: &mut Vec<Action>) {
-        if self.cfg.follow.is_empty() || !self.fixed() {
+        if (self.cfg.follow.is_empty() && self.cfg.visit.is_empty()) || !self.fixed() {
             return;
         }
         let home = self.cfg.radio.channel;
@@ -1042,11 +1072,15 @@ impl Node {
                 }
                 (moved > 0).then_some((p.mac, ours))
             });
-            if next != self.follow {
-                self.follow = next;
-                self.sequence = next.map_or(Sequence::fixed(home), |(_, s)| s);
-            }
+            self.busy = self
+                .peers
+                .values()
+                .filter(active)
+                .any(|p| p.sequence.is_some_and(|theirs| self.meets(&theirs, home)));
+            self.follow = next;
         }
+        // Every time: while nobody is around, [Config::visit]'s slots change.
+        self.sequence = self.follow.map_or_else(|| self.waiting_sequence(now), |(_, s)| s);
         let want = self.own_channel(self.clock.slot(now));
         if want != 0 && want != self.tuned {
             self.tuned = want;
@@ -1057,7 +1091,7 @@ impl Node {
 
     /// The sequence to advertise: derived from the sync master's, as the
     /// radio's presence allows.
-    fn adopt_sequence(&mut self) {
+    fn adopt_sequence(&mut self, now: Time) {
         let home = self.cfg.radio.channel;
         let master = if self.election.is_master() {
             None
@@ -1066,7 +1100,7 @@ impl Node {
         };
         self.no_overlap = None;
         self.sequence = match (self.cfg.radio.presence, master) {
-            (Presence::Fixed, _) | (_, None) => self.follow.map_or(Sequence::fixed(home), |(_, s)| s),
+            (Presence::Fixed, _) | (_, None) => self.follow.map_or_else(|| self.waiting_sequence(now), |(_, s)| s),
             (Presence::Share, Some(theirs)) => {
                 let (ours, kept) = theirs.intersect(home.0);
                 if kept == 0 {
@@ -1114,16 +1148,47 @@ impl Node {
         }
     }
 
+    /// Our sequence while we follow nobody: our own channel, but for the slots we visit the other
+    /// 80 MHz in ([Config::visit]). With no peer to be in step with, those slots mean nothing to
+    /// a device out there, and one always at the same point of its schedule could be one where it's
+    /// away, for good: they move on by [VISIT_STEP] each time round until someone is heard.
+    fn waiting_sequence(&self, now: Time) -> Sequence {
+        let mut s = Sequence::fixed(self.cfg.radio.channel);
+        if self.visits() {
+            let turn = if self.peers.values().any(|p| p.valid) {
+                0
+            } else {
+                self.clock.current_eaw(now) as usize / SLOTS * VISIT_STEP
+            };
+            for &(slot, c) in &self.cfg.visit {
+                if self.apart(c) {
+                    s.slots[(slot + turn) % SLOTS] = c.slot();
+                }
+            }
+        }
+        s
+    }
+
+    /// Whether we spend slots in the other 80 MHz now ([Config::visit]).
+    fn visits(&self) -> bool {
+        self.fixed() && self.follow.is_none() && !self.busy && self.cfg.visit.iter().any(|&(_, c)| self.apart(c))
+    }
+
+    /// Whether `c` is in another of [Config::roam]'s 80 MHz than our own channel.
+    fn apart(&self, c: Channel) -> bool {
+        let home = self.cfg.radio.channel;
+        let known = |c| self.cfg.roam.iter().any(|b| b.contains(&c));
+        known(home) && known(c) && !same_block(&self.cfg.roam, home, c)
+    }
+
+    /// Whether a peer with this sequence has a slot in `c`'s 80 MHz.
+    fn meets(&self, theirs: &Sequence, c: Channel) -> bool {
+        theirs.channels().iter().any(|&t| same_block(&self.cfg.roam, Channel(t), c))
+    }
+
     /// The channel we're on in slot `slot` as far as sending goes.
     fn own_channel(&self, slot: usize) -> u8 {
-        if self.fixed() {
-            match &self.follow {
-                Some((_, s)) => s.channel(slot),
-                None => self.cfg.radio.channel.0,
-            }
-        } else {
-            self.sequence.channel(slot)
-        }
+        self.sequence.channel(slot)
     }
 
     /// Whether `c`, outside `home`'s 80 MHz, is one [Config::far_hop_us] lets [Config::follow] cover.
@@ -1192,26 +1257,46 @@ impl Node {
         self.clock.next_slot_us(now) + guard
     }
 
-    fn send_multicast(&mut self, now: Time, sent: &mut usize, out: &mut Vec<Action>) {
-        while *sent < BURST && !self.multicast.is_empty() && self.multicast_wait(now) == 0 {
-            let q = self.multicast.pop_front().expect("not empty");
-            let seq = self.next_seq();
-            let awdl_seq = self.awdl_seq;
-            self.awdl_seq = self.awdl_seq.wrapping_add(1);
-            let bytes =
-                frame::data_frame(self.cfg.addr, q.packet.dst, seq, awdl_seq, &q.packet.data);
-            self.stats.tx_multicast += 1;
-            *sent += 1;
-            out.push(Action::Transmit {
-                at: now,
-                frame: Frame {
-                    bytes,
-                    to: q.packet.dst,
-                    rate: self.cfg.rate.for_peer(None),
-                    no_ack: false,
-                },
-            });
+    /// The same for the copies that go in the slots we visit the other 80 MHz in (`away`), and
+    /// for the packets themselves, which go in the others.
+    fn multicast_wait_on(&self, now: Time, away: bool) -> u64 {
+        let visiting = self.visits() && self.apart(Channel(self.own_channel(self.clock.slot(now))));
+        if visiting == away {
+            self.multicast_wait(now)
+        } else {
+            self.clock.next_slot_us(now) + UNICAST_GUARD_US
         }
+    }
+
+    fn send_multicast(&mut self, now: Time, sent: &mut usize, out: &mut Vec<Action>) {
+        for away in [false, true] {
+            if self.multicast_wait_on(now, away) > 0 {
+                continue;
+            }
+            while *sent < BURST {
+                let queue = if away { &mut self.multicast_away } else { &mut self.multicast };
+                let Some(q) = queue.pop_front() else { break };
+                self.send_one_multicast(now, q, out);
+                *sent += 1;
+            }
+        }
+    }
+
+    fn send_one_multicast(&mut self, now: Time, q: Queued, out: &mut Vec<Action>) {
+        let seq = self.next_seq();
+        let awdl_seq = self.awdl_seq;
+        self.awdl_seq = self.awdl_seq.wrapping_add(1);
+        let bytes = frame::data_frame(self.cfg.addr, q.packet.dst, seq, awdl_seq, &q.packet.data);
+        self.stats.tx_multicast += 1;
+        out.push(Action::Transmit {
+            at: now,
+            frame: Frame {
+                bytes,
+                to: q.packet.dst,
+                rate: self.cfg.rate.for_peer(None),
+                no_ack: false,
+            },
+        });
     }
 
     fn send_unicast(&mut self, now: Time, sent: &mut usize, out: &mut Vec<Action>) {
@@ -1311,11 +1396,14 @@ impl Node {
             t = t.min(r);
         }
         // At the next slot's start, to move the radio if its channel differs.
-        if self.follow.is_some() || self.tuned != self.cfg.radio.channel.0 {
+        if self.follow.is_some() || !self.cfg.visit.is_empty() || self.tuned != self.cfg.radio.channel.0 {
             t = t.min(now.plus(self.clock.next_slot_us(now)));
         }
         if !self.multicast.is_empty() {
-            t = t.min(now.plus(self.multicast_wait(now).max(1)));
+            t = t.min(now.plus(self.multicast_wait_on(now, false).max(1)));
+        }
+        if !self.multicast_away.is_empty() {
+            t = t.min(now.plus(self.multicast_wait_on(now, true).max(1)));
         }
         let mut seen: Vec<MacAddr> = Vec::new();
         for q in &self.unicast {

@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use owly_airdrop::driver::net::Net;
 
 use crate::air::UdpAir;
-use crate::config::{Tuning, awdl_config, roam_blocks, same_80mhz};
+use crate::config::{DEFAULT_CHANNEL, Tuning, VISIT_SLOTS, awdl_config, roam_blocks, same_80mhz};
 #[cfg(windows)]
 use crate::netif::{self, WintunNetif};
 use crate::usbfwd::{Usbfwd, UsbfwdOptions};
@@ -33,7 +33,7 @@ pub struct LinkConfig {
     /// 우리 AWDL 주소: 유니캐스트, 로컬 관리 주소, 실행이 바뀌어도 유지
     /// ([crate::identity::State::awdl_mac] 참고).
     pub mac: [u8; 6],
-    /// AWDL 채널. 149는 Apple 기기들이 쓰는 5 GHz 소셜 채널입니다.
+    /// The AWDL channel to start on ([DEFAULT_CHANNEL]).
     pub channel: u8,
     /// WinUSB에 묶인 Realtek USB 어댑터를 맡는 usbfwd 자식 프로세스.
     pub usbfwd: UsbfwdOptions,
@@ -55,12 +55,12 @@ pub struct LinkConfig {
 }
 
 impl LinkConfig {
-    /// usbfwd를 거치는 USB 어댑터, 채널 149, 재서 가장 좋았던 설정.
+    /// usbfwd를 거치는 USB 어댑터, [DEFAULT_CHANNEL], 재서 가장 좋았던 설정.
     pub fn usb(name: impl Into<String>, mac: [u8; 6], usbfwd_exe: impl Into<PathBuf>, wintun_dll: impl Into<PathBuf>) -> Self {
         LinkConfig {
             name: name.into(),
             mac,
-            channel: 149,
+            channel: DEFAULT_CHANNEL,
             usbfwd: UsbfwdOptions::new(usbfwd_exe),
             tuning: Tuning::usb_adapter(),
             wintun_dll: wintun_dll.into(),
@@ -137,6 +137,9 @@ impl Link {
             awdl.roam = roam_blocks(cfg.channel);
             if cfg.tuning.follow_channels && cfg.tuning.follow_far {
                 awdl.far_hop_us = crate::config::FAR_HOP_US;
+            }
+            if cfg.tuning.visit {
+                awdl.visit = VISIT_SLOTS.to_vec();
             }
         }
         let mut usb = cfg.usbfwd.clone();

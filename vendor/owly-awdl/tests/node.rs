@@ -371,6 +371,157 @@ fn a_fixed_radio_moves_to_where_the_peer_sending_to_it_spends_its_slots() {
     assert_eq!(n.stats().roams, 2);
 }
 
+/// A radio on 44 that spends slot 2 on 149, or slot 10 on 44 once its own channel is 149.
+fn visiting(channel: u8) -> Node {
+    let radio = RadioConstraints {
+        channel: Channel(channel),
+        presence: Presence::Fixed,
+    };
+    let mut cfg = Config::new(US, "owly", radio);
+    cfg.follow = vec![Channel(36), Channel(40), Channel(48)];
+    cfg.roam = vec![[36, 40, 44, 48].map(Channel).to_vec(), [149, 153, 157, 161].map(Channel).to_vec()];
+    cfg.visit = vec![(2, Channel(149)), (10, Channel(44))];
+    Node::new(cfg, START)
+}
+
+/// `channel` in every slot but `slot`.
+fn all_but(channel: u8, slot: usize, other: u8) -> [u8; SLOTS] {
+    let mut s = [channel; SLOTS];
+    s[slot] = other;
+    s
+}
+
+/// The channel the radio is on after `actions`, from `tuned`; and the channels its multicast data
+/// went out on.
+fn on_air(actions: &[Action], mut tuned: u8, multicast: &mut Vec<u8>) -> u8 {
+    for a in actions {
+        match a {
+            Action::Tune(c) => tuned = c.0,
+            Action::Transmit { frame, .. } if frame.to.is_multicast() && !frame.is_action() => multicast.push(tuned),
+            _ => {}
+        }
+    }
+    tuned
+}
+
+/// An idle iPad on a Wi-Fi network on 44, and an iPhone that never uses 149.
+const BOTH_SEQ: [u8; SLOTS] = [44, 44, 149, 0, 0, 0, 0, 0, 6, 149, 44, 0, 0, 0, 0, 0];
+const ONLY_44_SEQ: [u8; SLOTS] = [44, 44, 44, 0, 0, 0, 0, 0, 6, 44, 44, 0, 0, 0, 0, 0];
+
+/// Config::visit: a radio on 44 announces slot 2 on 149 and spends it there; multicast goes out
+/// once on each channel, and unicast to a peer that is on 44 in slot 2 waits for the next one.
+#[test]
+fn a_waiting_radio_visits_the_other_80_mhz() {
+    let mut n = visiting(44);
+    let t = meet(&mut n, &seq(ONLY_44_SEQ));
+    let mut at = t.plus(n.clock().next_slot_us(t) + 5_000);
+    let mut sent = Vec::new();
+    let mut tuned = on_air(&tick(&mut n, at), 44, &mut sent);
+    assert_eq!(n.sequence().channels(), all_but(44, 2, 149));
+
+    let query = Ipv6Packet {
+        dst: MacAddr([0x33, 0x33, 0, 0, 0, 0xfb]),
+        src: US,
+        data: tcp_syn().data,
+    };
+    tuned = on_air(&n.handle(Input::Outbound { now: at, packet: query }).collect::<Vec<_>>(), tuned, &mut sent);
+    let mut on = [0; SLOTS];
+    for _ in 0..SLOTS {
+        at = at.plus(n.clock().next_slot_us(at) + 5_000);
+        tuned = on_air(&tick(&mut n, at), tuned, &mut sent);
+        let slot = n.clock().slot(at);
+        on[slot] = tuned;
+        if ONLY_44_SEQ[slot] == 44 {
+            assert_eq!(n.send_wait(PHONE, at) == Some(0), slot != 2, "slot {slot}");
+        }
+    }
+    assert_eq!(on, all_but(44, 2, 149));
+    sent.sort();
+    assert_eq!(sent, [44, 149]);
+    assert_eq!(n.channel(), Channel(44));
+    assert_eq!(n.stats().roams, 0, "visiting isn't roaming");
+}
+
+/// Config::visit with nobody heard: the slot moves on each time round, so that no schedule out
+/// there stays out of step with it.
+#[test]
+fn a_radio_that_hears_nobody_visits_the_other_80_mhz_in_every_slot_in_turn() {
+    let mut n = visiting(44);
+    let mut at = START;
+    let mut tuned = 44;
+    let mut visited = [0; SLOTS];
+    for _ in 0..SLOTS * SLOTS {
+        at = at.plus(n.clock().next_slot_us(at) + 500);
+        tuned = on_air(&tick(&mut n, at), tuned, &mut Vec::new());
+        if tuned == 149 {
+            visited[n.clock().slot(at)] += 1;
+        }
+    }
+    assert_eq!(visited, [1; SLOTS]);
+}
+
+/// Config::visit: a peer with no slot in our 80 MHz moves our own channel to its once it talks to
+/// us, from where we visit the one we left; back when it has been quiet for ROAM_IDLE_US. One that
+/// uses both leaves us where we are.
+#[test]
+fn a_waiting_radio_goes_to_a_peer_that_only_uses_the_other_80_mhz() {
+    let mut n = visiting(44);
+    let t = meet(&mut n, &seq(BOTH_SEQ));
+    feed(&mut n, t.plus(100_000), &data_from_phone(&tcp_syn()));
+    tick(&mut n, t.plus(400_000));
+    assert_eq!(n.channel(), Channel(44));
+
+    let mut n = visiting(44);
+    let t = meet(&mut n, &seq(PHONE_SEQ));
+    tick(&mut n, t.plus(300_000));
+    assert_eq!(n.channel(), Channel(44), "it hasn't talked to us");
+    feed(&mut n, t.plus(400_000), &data_from_phone(&tcp_syn()));
+    let t = t.plus(700_000);
+    tick(&mut n, t);
+    assert_eq!(n.channel(), Channel(149));
+    assert_eq!(n.sequence().channels(), all_but(149, 10, 44));
+
+    let mut back = None;
+    for s in 1..=25u64 {
+        let at = t.plus(s * 1_000_000);
+        feed(&mut n, at, &phone_frame(subtype::PSF, &seq(PHONE_SEQ), 400, 64));
+        tick(&mut n, at.plus(1_000));
+        if n.channel() == Channel(44) {
+            back.get_or_insert(s);
+        }
+    }
+    assert_eq!(back, Some(20));
+    assert_eq!(n.sequence().channels(), all_but(44, 2, 149));
+}
+
+/// Config::visit stops for a transfer with a peer on our own channel, so it costs it no slot.
+#[test]
+fn a_transfer_keeps_the_radio_from_visiting() {
+    let mut n = visiting(44);
+    let t = meet(&mut n, &seq(ONLY_44_SEQ));
+    let t = bulk_from_phone(&mut n, t.plus(200_000), 64);
+    let mut at = t.plus(60_000);
+    let mut tuned = on_air(&tick(&mut n, at), 44, &mut Vec::new());
+    for _ in 0..SLOTS {
+        assert_eq!(n.sequence().channels(), [44; SLOTS]);
+        assert_eq!(tuned, 44);
+        bulk_from_phone(&mut n, at, 1);
+        at = at.plus(n.clock().next_slot_us(at) + 500);
+        tuned = on_air(&tick(&mut n, at), tuned, &mut Vec::new());
+    }
+    tick(&mut n, at.plus(1_600_000));
+    assert_eq!(n.sequence().channels(), all_but(44, 2, 149));
+}
+
+/// Config::visit is for the 80 MHz blocks in Config::roam: a radio on 6 stays there.
+#[test]
+fn a_radio_outside_the_roaming_blocks_visits_nothing() {
+    let mut n = visiting(6);
+    let t = meet(&mut n, &seq(BOTH_SEQ));
+    tick(&mut n, t.plus(100_000));
+    assert_eq!(n.sequence().channels(), [6; SLOTS]);
+}
+
 /// Config::roam picks the primary channel, not only the 80 MHz: an iPad that spent a moment on 48
 /// and then all its 36-48 slots on 44 left us on 48 with no slot to send in. Within
 /// one 80 MHz we move after a second, not five.

@@ -62,7 +62,18 @@ pub struct Tuning {
     /// [ROAM_BLOCKS] too, hopping there in a few ms (usbfwd's fast hops), and unicast waits
     /// [FAR_HOP_US] into each slot it hopped to (owly_awdl::Config::far_hop_us).
     pub follow_far: bool,
+    /// With [Tuning::roam]: while no transfer runs, spends one slot in 16 on the other of 44 and
+    /// 149 ([VISIT_SLOTS], owly_awdl::Config::visit), for devices that use only that one.
+    pub visit: bool,
 }
+
+/// The AWDL channel to start on. Every Apple device logged so far spends slots on 44, when idle
+/// too, and not every one does on 149: an iPhone 16 Pro Max never did, and from 149 it wasn't found.
+pub const DEFAULT_CHANNEL: u8 = 44;
+
+/// The slots where Apple devices that use both 44 and 149 are on each, whatever Wi-Fi network they
+/// are on, so the ones to visit the other in ([Tuning::visit]).
+pub const VISIT_SLOTS: [(usize, Channel); 2] = [(2, Channel(149)), (10, Channel(44))];
 
 /// How long unicast waits into a slot the radio hopped to from the other 80 MHz: AWDL's 3 TU
 /// guard at a slot's edge, for the peer's own channel change. The hop itself needs no wait:
@@ -93,6 +104,7 @@ impl Tuning {
             follow_channels: true,
             roam: true,
             follow_far: false,
+            visit: true,
         }
     }
 }
@@ -179,6 +191,15 @@ fn invalid(msg: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_on_44_and_visits_a_channel_in_each_block() {
+        assert_eq!(DEFAULT_CHANNEL, 44);
+        assert!(Tuning::usb_adapter().visit);
+        for (block, (_, c)) in ROAM_BLOCKS.iter().rev().zip(VISIT_SLOTS) {
+            assert!(block.contains(&c.0));
+        }
+    }
 
     #[test]
     fn roaming_stays_off_dfs_channels() {
