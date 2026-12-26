@@ -269,7 +269,7 @@ public class MainActivity extends Activity implements Engine.Watcher {
     @Override
     public void changed() {
         UsbDevice d = engine.adapter();
-        adapter.setText(d != null ? R.string.adapter_on : R.string.adapter_off);
+        adapter.setText(d == null ? R.string.adapter_off : Engine.tested(d) ? R.string.adapter_on : R.string.adapter_untested);
         adapter.getCompoundDrawablesRelative()[0].mutate().setTint(getColor(d != null ? R.color.good : R.color.text_dim));
         for (View v : new View[]{send, receive}) {
             v.setEnabled(d != null);

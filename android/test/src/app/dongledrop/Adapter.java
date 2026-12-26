@@ -13,6 +13,10 @@ final class Adapter {
     }
 
     static UsbDevice make() throws Exception {
+        return make(0x2357, 0x012e, "/dev/bus/usb/001/002");
+    }
+
+    static UsbDevice make(int vendor, int product, String name) throws Exception {
         Class<?> builder = Class.forName("android.hardware.usb.UsbDevice$Builder");
         Constructor<?> k = builder.getDeclaredConstructors()[0];
         k.setAccessible(true);
@@ -20,9 +24,9 @@ final class Adapter {
         Object[] args = new Object[types.length];
         int numbers = 0;
         for (int i = 0; i < args.length; i++) {
-            if (types[i] == int.class) args[i] = numbers++ == 0 ? 0x2357 : numbers == 2 ? 0x012e : 0;
+            if (types[i] == int.class) args[i] = numbers++ == 0 ? vendor : numbers == 2 ? product : 0;
             else if (types[i] == boolean.class) args[i] = false;
-            else if (types[i] == String.class) args[i] = "/dev/bus/usb/001/002";
+            else if (types[i] == String.class) args[i] = name;
             else if (types[i].isArray()) args[i] = Array.newInstance(types[i].getComponentType(), 0);
         }
         Object b = k.newInstance(args);

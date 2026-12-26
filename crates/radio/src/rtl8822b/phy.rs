@@ -2,7 +2,7 @@
 //! bf.c; BSD-3-Clause).
 use std::io;
 
-use super::Rtl8822b;
+use super::{Rtl8822b, power};
 use crate::chip::{RFREG_MASK, delay_ms, delay_us, err};
 use crate::generated::regs::*;
 use crate::generated::tables;
@@ -577,14 +577,18 @@ impl Rtl8822b {
         self.set_channel_rfe(ch, paths, paths)
     }
 
-    /// 모든 경로의 모든 속도에 같은 송신 출력 지수 (TXAGC, 0-63).
-    pub fn set_tx_power(&self, index: u8) -> io::Result<()> {
-        let v = u32::from_le_bytes([index & 0x3f; 4]);
+    /// The transmit power index (TXAGC, 0-63): this one for every rate, or the adapter's own
+    /// ([power::calibrated]).
+    pub fn set_tx_power(&self, index: Option<u8>) -> io::Result<()> {
         for path in 0..self.rf_paths {
             let base = [0x1d00u32, 0x1d80][path];
-            // 속도 0x00-0x53 (CCK, OFDM, HT MCS0-15, VHT 1SS/2SS), 레지스터마다 넷.
-            for rate in (0..0x54u32).step_by(4) {
-                self.regs.w32(base + rate, v)?;
+            let indexes = match index {
+                Some(i) => [i & 0x3f; power::RATES],
+                None => power::calibrated(&self.efuse, path)?,
+            };
+            // Four rates to a register.
+            for (rate, four) in (0u32..).step_by(4).zip(indexes.chunks_exact(4)) {
+                self.regs.w32(base + rate, u32::from_le_bytes([four[0], four[1], four[2], four[3]]))?;
             }
         }
         Ok(())

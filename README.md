@@ -13,13 +13,28 @@ isn't touched and stays connected, and no root is needed.
 ## What you need
 
 - An Android phone with Android 13 or later and a 64-bit Arm processor, as nearly all have.
-- A **TP-Link Archer T3U Nano** Wi-Fi adapter. Other adapters don't work.
+- A **TP-Link Archer T3U Nano** Wi-Fi adapter. [Others with the same chip](#other-adapters) may work.
 - A USB-C to USB-A (OTG) adapter, to plug it into the phone.
 - An iPhone, iPad or Mac with AirDrop.
 
 It has been tested with a Pixel 8 Pro on Android 17, an iPad and an iPhone. Other phones and Macs should
 work the same way, but haven't been tried yet. If you try one, an [issue](../../issues) that says how
 it went is welcome.
+
+### Other adapters
+
+The app also accepts 35 other adapters with the T3U Nano's chip, a Realtek RTL8822BU or RTL8812BU.
+**None of them has been tested**, and the app says so when you plug one in. Among them are:
+
+- TP-Link Archer T3U, T3U Plus and T4U (version 3)
+- ASUS USB-AC55 (B1) and USB-AC58 (A1)
+- D-Link DWA-181, DWA-182 (D1), DWA-183 (D) and DWA-T185 (A1)
+- Edimax EW-7822ULC, EW-7822UTC and EW-7822UAD
+- Linksys WUSB6400M, Mercusys MA30H and MA30N, and Netgear A6150
+
+Makers often change the chip between versions of the same model, so check the version too.
+[device_filter.xml](android/res/xml/device_filter.xml) lists them all with their USB IDs. Adapters with
+another chip don't work.
 
 ## Installing
 
@@ -72,7 +87,7 @@ opens the app.
 
 | What you see | What to try |
 |---|---|
-| "Plug in the USB Wi-Fi adapter to start", though it is plugged in | Unplug it and plug it back in, and tap OK if Android asks. Check that it is the model named above. |
+| "Plug in the USB Wi-Fi adapter to start", though it is plugged in | Unplug it and plug it back in, and tap OK if Android asks. Check that it is [one of these models](#what-you-need). |
 | The Apple device doesn't show up when you send | Set AirDrop to Everyone for 10 Minutes again, as the time may be over. Keep its screen on, and Bluetooth on at both ends. Version 1.0.0 also misses some iPhones: the code here finds them, so [build it](#building) yourself. |
 | Your phone doesn't show up on the Apple device | Check that DongleDrop says "Ready to receive". |
 | A transfer is slow or stops | Bring the two devices closer together. |

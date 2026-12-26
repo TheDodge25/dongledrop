@@ -14,6 +14,7 @@
     <string name="licences">Version and licences</string>
     <string name="version">DongleDrop %1$s\n\nIt is built from the work of many people. These are the licences it comes under.</string>
     <string name="adapter_on">USB adapter connected</string>
+    <string name="adapter_untested">USB adapter connected. This model hasn\'t been tested, so it may not work.</string>
     <string name="adapter_off">Plug in the USB Wi-Fi adapter to start</string>
     <string name="send">Send</string>
     <string name="send_about">Photos, videos or any other files</string>

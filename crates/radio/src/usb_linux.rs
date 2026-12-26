@@ -131,9 +131,54 @@ fn ioctl<T>(fd: RawFd, req: u32, arg: *mut T) -> io::Result<libc::c_int> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
+/// The interface we drive, with its bulk endpoints and their max packet sizes in descriptor order:
+/// the first vendor-specific one of the first configuration, as rtw88 does. An adapter with
+/// Bluetooth has that on other interfaces.
+#[derive(Debug, Default, PartialEq)]
+struct Interface {
+    number: u8,
+    ins: Vec<(u8, u16)>,
+    outs: Vec<(u8, u16)>,
+}
+
+impl Interface {
+    fn find(mut descriptors: &[u8]) -> Interface {
+        let (mut found, mut ours, mut configurations) = (Interface::default(), false, 0);
+        while let &[len, kind, ..] = descriptors {
+            let Some((d, rest)) = descriptors.split_at_checked(len as usize).filter(|(d, _)| d.len() >= 2) else {
+                break;
+            };
+            descriptors = rest;
+            match kind {
+                2 if configurations == 1 => break,
+                2 => configurations += 1,
+                4 if ours => break,
+                4 if d.len() >= 9 => {
+                    ours = d[3] == 0 && d[5..8] == [0xff; 3];
+                    found.number = d[2];
+                }
+                5 if ours && d.len() >= 7 && d[3] & 3 == 2 => {
+                    let endpoint = (d[2], u16::from_le_bytes([d[4], d[5]]) & 0x7ff);
+                    if d[2] & 0x80 != 0 {
+                        found.ins.push(endpoint)
+                    } else {
+                        found.outs.push(endpoint)
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
 /// The adapter's usbfs handle.
 pub struct Usb {
     file: File,
+    /// What the adapter says it is, whichever ID it was opened by.
+    pub id: UsbId,
+    /// The Wi-Fi interface. An adapter with Bluetooth has that on others.
+    interface: u8,
     pub bulk_in: u8,
     /// Bulk IN endpoints in descriptor order (rtw89's in_pipe[]: the first one receives).
     pub bulk_ins: Vec<u8>,
@@ -193,6 +238,8 @@ impl Usb {
         };
         let mut usb = Usb {
             file,
+            id,
+            interface: 0,
             bulk_in: 0,
             bulk_ins: Vec::new(),
             bulk_out: Vec::new(),
@@ -207,12 +254,12 @@ impl Usb {
             trace: Box::default(),
         };
         usb.parse_descriptors()?;
-        usb.claim(0)?;
+        usb.claim(usb.interface.into())?;
         Ok(usb)
     }
 
     /// Reading a usbfs device file gives the device descriptor, then every configuration's
-    /// descriptors. We drive interface 0, alternate setting 0, of the first configuration.
+    /// descriptors.
     fn parse_descriptors(&mut self) -> io::Result<()> {
         let mut raw = Vec::new();
         self.file.seek(SeekFrom::Start(0))?;
@@ -220,37 +267,21 @@ impl Usb {
         if raw.len() < 18 {
             return Err(io::Error::other("short USB device descriptor"));
         }
-        let (mut i, mut in_if0) = (18, false);
-        while i + 2 <= raw.len() {
-            let (len, kind) = (raw[i] as usize, raw[i + 1]);
-            if len < 2 || i + len > raw.len() {
-                break;
-            }
-            let d = &raw[i..i + len];
-            match kind {
-                2 if self.bulk_in != 0 || !self.bulk_out.is_empty() => break, // the next configuration
-                4 if len >= 9 => in_if0 = d[2] == 0 && d[3] == 0,
-                5 if in_if0 && len >= 7 && d[3] & 3 == 2 => {
-                    let (ep, size) = (d[2], u16::from_le_bytes([d[4], d[5]]) & 0x7ff);
-                    if ep & 0x80 != 0 {
-                        if self.bulk_in == 0 {
-                            self.bulk_in = ep;
-                            self.high_speed = size >= 512;
-                            self.max_packet = size;
-                        }
-                        self.bulk_ins.push(ep);
-                    } else {
-                        self.out_packet = size.max(1);
-                        self.bulk_out.push(ep);
-                    }
-                }
-                _ => {}
-            }
-            i += len;
-        }
-        if self.bulk_in == 0 || self.bulk_out.is_empty() {
+        self.id = UsbId {
+            vid: u16::from_le_bytes([raw[8], raw[9]]),
+            pid: u16::from_le_bytes([raw[10], raw[11]]),
+        };
+        let wifi = Interface::find(&raw[18..]);
+        let (Some(&(bulk_in, max_packet)), Some(&(_, out_packet))) = (wifi.ins.first(), wifi.outs.last()) else {
             return Err(io::Error::other("the adapter has no bulk endpoints"));
-        }
+        };
+        self.interface = wifi.number;
+        self.bulk_in = bulk_in;
+        self.max_packet = max_packet;
+        self.high_speed = max_packet >= 512;
+        self.out_packet = out_packet.max(1);
+        self.bulk_ins = wifi.ins.iter().map(|&(ep, _)| ep).collect();
+        self.bulk_out = wifi.outs.iter().map(|&(ep, _)| ep).collect();
         Ok(())
     }
 
@@ -548,7 +579,7 @@ impl Drop for Usb {
     fn drop(&mut self) {
         // Buffers can be freed only once the kernel has handed every URB back.
         let _ = self.flush_out();
-        let mut n: libc::c_uint = 0;
+        let mut n: libc::c_uint = self.interface.into();
         let _ = ioctl(self.file.as_raw_fd(), USBDEVFS_RELEASEINTERFACE, &mut n);
     }
 }
@@ -708,6 +739,50 @@ impl Drop for Reader<'_> {
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_wifi_interface_next_to_bluetooth() {
+        let interface = |number, alt, class: [u8; 3]| [vec![9, 4, number, alt, 2], class.to_vec(), vec![0]].concat();
+        let bulk = |ep, size: u16| [vec![7, 5, ep, 2], size.to_le_bytes().to_vec(), vec![0]].concat();
+        let interrupt = vec![7, 5, 0x85, 3, 64, 0, 1];
+        let configuration = vec![9, 2, 0, 0, 3, 1, 0, 0x80, 250];
+        let wifi = [
+            interface(2, 0, [0xff; 3]),
+            bulk(0x84, 512),
+            bulk(0x05, 512),
+            interrupt.clone(),
+            bulk(0x06, 512),
+        ]
+        .concat();
+        let bluetooth = [
+            interface(0, 0, [0xe0, 1, 1]),
+            bulk(0x82, 512),
+            bulk(0x02, 512),
+            interface(1, 1, [0xe0, 1, 1]),
+        ]
+        .concat();
+        let expect = Interface {
+            number: 2,
+            ins: vec![(0x84, 512)],
+            outs: vec![(0x05, 512), (0x06, 512)],
+        };
+        let alone = [configuration.clone(), wifi.clone()].concat();
+        assert_eq!(Interface::find(&alone), expect);
+        // Another setting of it, another interface and another configuration change nothing.
+        let more = [
+            &configuration[..],
+            &bluetooth,
+            &wifi,
+            &interface(2, 1, [0xff; 3]),
+            &bulk(0x87, 64),
+            &alone,
+        ]
+        .concat();
+        assert_eq!(Interface::find(&more), expect);
+        // Cut short or senseless: no endpoints, and an end.
+        assert_eq!(Interface::find(&[configuration, vec![0, 5, 0x81]].concat()).ins, []);
+        assert_eq!(Interface::find(&more[..more.len() - 3]), expect);
+    }
 
     #[test]
     fn ioctl_numbers_match_linux_headers() {

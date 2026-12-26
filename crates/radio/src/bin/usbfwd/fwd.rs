@@ -1708,7 +1708,7 @@ fn run() -> io::Result<()> {
         ..Config::default()
     };
     let mut radio = Radio::open(cfg.clone())?;
-    log!("adapter {} ({:04x}:{:04x})", radio.name(), usb.vid, usb.pid);
+    log!("adapter {} ({:04x}:{:04x})", radio.name(), radio.usb_id().vid, radio.usb_id().pid);
     let relay = Relay {
         ours,
         sock,

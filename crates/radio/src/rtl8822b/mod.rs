@@ -10,6 +10,7 @@ use crate::usb::Usb;
 
 pub mod hop;
 pub mod phy;
+pub mod power;
 
 /// 8822B의 rtw88 tx_pkt_desc_sz.
 pub const TX_DESC_SIZE: usize = 48;
@@ -576,7 +577,11 @@ impl Rtl8822b {
         r.set32(REG_RCR, BIT_APP_PHYSTS)?;
         r.clr32(REG_WMAC_OPTION_FUNCTION + 4, (1 << 8) | (1 << 9))?;
         // rtw_usb_interface_cfg: 버스 속도에 맞춘 RX DMA 버스트
-        let burst = if self.regs.usb.high_speed { 1 } else { 2 }; // 512 또는 64바이트
+        let burst = match self.regs.usb.max_packet {
+            1024.. => BIT_DMA_BURST_SIZE_1024,
+            512.. => BIT_DMA_BURST_SIZE_512,
+            _ => BIT_DMA_BURST_SIZE_64,
+        };
         r.w8(REG_RXDMA_MODE, (BIT_DMA_BURST_CNT | BIT_DMA_MODE | (burst << 4)) as u8)?;
         r.set16(REG_TXDMA_OFFSET_CHK, BIT_DROP_DATA_EN)?;
         Ok(())

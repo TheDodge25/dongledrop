@@ -33,6 +33,7 @@ const OUT_SLOTS: usize = 16;
 
 /// 어댑터의 WinUSB 인터페이스.
 pub struct Usb {
+    pub id: UsbId,
     file: HANDLE,
     winusb: WINUSB_INTERFACE_HANDLE,
     pub bulk_in: u8,
@@ -172,6 +173,7 @@ impl Usb {
             }
             let mut usb = Usb {
                 file,
+                id,
                 winusb,
                 bulk_in: 0,
                 bulk_ins: Vec::new(),

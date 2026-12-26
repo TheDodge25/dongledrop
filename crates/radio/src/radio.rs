@@ -10,7 +10,7 @@ use crate::chip::err;
 use crate::generated::regs::*;
 use crate::rtl8822b::hop::{self, ChannelWrites};
 use crate::rtl8822b::phy::{Bw, Channel};
-use crate::rtl8822b::{RX_DESC_SIZE, Rtl8822b, TX_DESC_SIZE, checksum};
+use crate::rtl8822b::{RX_DESC_SIZE, Rtl8822b, TX_DESC_SIZE, checksum, power};
 use crate::rtl8922a::{self, HwRate, Rtl8922a, rx as rx89};
 use crate::usb::{Reader, Usb, UsbId};
 
@@ -69,7 +69,8 @@ pub struct Config {
     /// 우리 주소: 여기로 온 프레임에 하드웨어가 ACK와 Block Ack을 보냅니다.
     pub mac: [u8; 6],
     pub bssid: [u8; 6],
-    /// RTL8822B: 모든 속도에 쓰는 고정 TXAGC 지수 (0-63), 아니면 PHY 표의 기본값.
+    /// RTL8822B: one power index (0-63) for every rate, for the T3U Nano only. None, and with any
+    /// other adapter: from its own calibration ([power]).
     pub tx_power: Option<u8>,
     /// 유니캐스트 프레임의 하드웨어 재전송 횟수.
     pub retry_limit: u8,
@@ -313,6 +314,11 @@ impl Radio {
         if t.elapsed().as_millis() >= 100 {
             tracing::info!("adapter there after {} ms", t.elapsed().as_millis());
         }
+        let mut cfg = cfg;
+        if usb.id != UsbId::T3U_NANO {
+            tracing::info!("an adapter this wasn't tested with: its own transmit power instead of {:?}", cfg.tx_power);
+            cfg.tx_power = None;
+        }
         let mut chip = Rtl8822b::new(usb)?;
         chip.power_on()?;
         chip.read_efuse()?;
@@ -323,8 +329,21 @@ impl Radio {
             chip.efuse.thermal_meter,
             mac_str(&chip.efuse.mac)
         );
+        match power::calibrated(&chip.efuse, 0) {
+            Ok(p) => tracing::info!(
+                "calibrated tx power index, path A: 6 Mbit/s {}, VHT 1SS MCS5 {}, 2SS MCS5 {}",
+                p[4],
+                p[49],
+                p[59]
+            ),
+            Err(e) if cfg.tx_power.is_none() => return Err(e),
+            Err(e) => tracing::info!("{e}"),
+        }
         if !matches!(chip.efuse.rfe_option, 2 | 3 | 5) {
             return Err(err(format!("RFE type {} is not supported", chip.efuse.rfe_option)));
+        }
+        if cfg.tx_power.is_none() && cfg.channel < 36 {
+            return Err(err("2.4 GHz is not supported with this adapter"));
         }
         chip.download_firmware(FIRMWARE)?;
         tracing::info!("firmware up at {} ms", t.elapsed().as_millis());
@@ -407,9 +426,7 @@ impl Radio {
         r.w16(REG_RETRY_LIMIT, ((cfg.retry_limit as u16 & 0x3f) << 8) | (cfg.retry_limit as u16 & 0x3f))?;
         let ch = Channel::new(cfg.channel, cfg.bw_mhz);
         c.set_channel(ch)?;
-        if let Some(p) = cfg.tx_power {
-            c.set_tx_power(p)?;
-        }
+        c.set_tx_power(cfg.tx_power)?;
         c.iqk()?;
         if let Some(igi) = cfg.igi {
             c.set_igi(igi)?;
@@ -446,6 +463,11 @@ impl Radio {
             Chip::Rtw88(_) => "RTL8822BU",
             Chip::Rtw89(_) => "RTL8912AU",
         }
+    }
+
+    /// The adapter's USB ID.
+    pub fn usb_id(&self) -> UsbId {
+        self.usb().id
     }
 
     /// 펌웨어가 [TxFrame::report]에 답합니다.
@@ -534,9 +556,7 @@ impl Radio {
         drop(hops);
         // From here on the radio is on the new channel, whatever IQK says.
         self.home.store(channel, Ordering::Relaxed);
-        if let Some(p) = self.cfg.tx_power {
-            c.set_tx_power(p)?;
-        }
+        c.set_tx_power(self.cfg.tx_power)?;
         let fail = c.iqk()?;
         if fail != 0 {
             tracing::warn!("IQK on channel {channel}: fail mask 0x{fail:02x}");

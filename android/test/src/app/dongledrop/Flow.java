@@ -515,6 +515,26 @@ public class Flow {
         assertFalse(kept.exists() || forget.isShown());
     }
 
+    /** Another adapter with the chip can be used, with a word of warning, unless the tested one is there too. */
+    @Test
+    public void saysWhenTheAdapterIsUntested() throws Exception {
+        UsbManager usb = (UsbManager) RuntimeEnvironment.getApplication().getSystemService(Context.USB_SERVICE);
+        Shadows.shadowOf(usb).addOrUpdateUsbDevice(Adapter.make(0x0bda, 0x1a2b, "/dev/bus/usb/001/003"), true);
+        open();
+        assertNull("not one of these adapters", e.adapter());
+        assertFalse(a.findViewById(R.id.receive).isEnabled());
+        UsbDevice other = Adapter.make(0x7392, 0xb822, "/dev/bus/usb/001/004");
+        Shadows.shadowOf(usb).addOrUpdateUsbDevice(other, true);
+        a.changed();
+        TextView says = a.findViewById(R.id.adapter);
+        assertTrue(says.getText().toString(), says.getText().toString().contains("hasn't been tested"));
+        assertTrue(a.findViewById(R.id.receive).isEnabled());
+        plug(true);
+        a.changed();
+        assertEquals(adapter, e.adapter());
+        assertEquals("USB adapter connected", says.getText().toString());
+    }
+
     /** Said once for all the requests the engine declines by itself. */
     @Test
     public void aDeviceThatKeepsAskingIsNamedOnce() throws Exception {

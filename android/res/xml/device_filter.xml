@@ -1,5 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The adapters the app uses, and that Android opens it for. All have the same chip, RTL8822BU or
+     RTL8812BU: they are those of Linux's rtw8822bu driver. -->
 <resources>
-    <!-- TP-Link Archer T3U Nano (RTL8822BU) -->
+    <!-- TP-Link Archer T3U Nano, the one that is tested -->
     <usb-device vendor-id="9047" product-id="302" />
+
+    <!-- Not tested -->
+    <usb-device vendor-id="2821" product-id="6256" /> <!-- ASUS, 0b05:1870 -->
+    <usb-device vendor-id="2821" product-id="6260" /> <!-- ASUS, 0b05:1874 -->
+    <usb-device vendor-id="2821" product-id="6220" /> <!-- ASUS U2, 0b05:184c -->
+    <usb-device vendor-id="2821" product-id="6209" /> <!-- ASUS USB-AC55 B1, 0b05:1841 -->
+    <usb-device vendor-id="2821" product-id="6570" /> <!-- ASUS USB-AC58 A1, 0b05:19aa -->
+    <usb-device vendor-id="1041" product-id="977" /> <!-- BUFFALO WI-U2-866DM, 0411:03d1 -->
+    <usb-device vendor-id="1041" product-id="976" /> <!-- BUFFALO WI-U3-866DHP, 0411:03d0 -->
+    <usb-device vendor-id="3034" product-id="8450" /> <!-- CCNC, 0bda:2102 -->
+    <usb-device vendor-id="8193" product-id="13086" /> <!-- D-Link DWA-181, 2001:331e -->
+    <usb-device vendor-id="8193" product-id="13084" /> <!-- D-Link DWA-182 D1, 2001:331c -->
+    <usb-device vendor-id="8193" product-id="13087" /> <!-- D-Link DWA-183 D, 2001:331f -->
+    <usb-device vendor-id="8193" product-id="13090" /> <!-- D-Link DWA-T185 A1, 2001:3322 -->
+    <usb-device vendor-id="1390" product-id="16401" /> <!-- ELECOM WDB-867DU3S, 056e:4011 -->
+    <usb-device vendor-id="29586" product-id="55330" /> <!-- Edimax, 7392:d822 -->
+    <usb-device vendor-id="29586" product-id="59426" /> <!-- Edimax, 7392:e822 -->
+    <usb-device vendor-id="29586" product-id="63522" /> <!-- Edimax EW-7822UAD, 7392:f822 -->
+    <usb-device vendor-id="29586" product-id="47138" /> <!-- Edimax EW-7822ULC, 7392:b822 -->
+    <usb-device vendor-id="29586" product-id="51234" /> <!-- Edimax EW-7822UTC, 7392:c822 -->
+    <usb-device vendor-id="3686" product-id="37" /> <!-- Hawking HW12ACU, 0e66:0025 -->
+    <usb-device vendor-id="5041" product-id="69" /> <!-- Linksys WUSB3600 v2, 13b1:0045 -->
+    <usb-device vendor-id="5041" product-id="67" /> <!-- Linksys WUSB6400M, 13b1:0043 -->
+    <usb-device vendor-id="1226" product-id="34306" /> <!-- LiteOn, 04ca:8602 -->
+    <usb-device vendor-id="11342" product-id="263" /> <!-- Mercusys MA30H, 2c4e:0107 -->
+    <usb-device vendor-id="11342" product-id="266" /> <!-- Mercusys MA30N, 2c4e:010a -->
+    <usb-device vendor-id="2118" product-id="36949" /> <!-- Netgear A6150, 0846:9055 -->
+    <usb-device vendor-id="3034" product-id="47122" /> <!-- Realtek, 0bda:b812 -->
+    <usb-device vendor-id="3034" product-id="47130" /> <!-- Realtek, 0bda:b81a -->
+    <usb-device vendor-id="3034" product-id="47148" /> <!-- Realtek, 0bda:b82c -->
+    <usb-device vendor-id="9047" product-id="278" /> <!-- TP-Link, 2357:0116 -->
+    <usb-device vendor-id="9047" product-id="279" /> <!-- TP-Link, 2357:0117 -->
+    <usb-device vendor-id="9047" product-id="312" /> <!-- TP-Link Archer T3U Plus v1, 2357:0138 -->
+    <usb-device vendor-id="9047" product-id="301" /> <!-- TP-Link Archer T3U v1, 2357:012d -->
+    <usb-device vendor-id="9047" product-id="277" /> <!-- TP-Link Archer T4U V3, 2357:0115 -->
+    <usb-device vendor-id="8436" product-id="32858" /> <!-- TRENDnet TEW-805UBH, 20f4:805a -->
+    <usb-device vendor-id="8436" product-id="32906" /> <!-- TRENDnet TEW-808UBM, 20f4:808a -->
 </resources>

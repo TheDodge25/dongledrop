@@ -14,6 +14,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.XmlResourceParser;
 import android.database.Cursor;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -49,16 +50,21 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
 
 /**
  * Runs AirDrop on the USB Wi-Fi adapter, for whichever of the app's windows are open (sharing a
@@ -83,7 +89,8 @@ final class Engine {
     private static final String ACTION_PERMISSION = "app.dongledrop.USB_PERMISSION";
     /** From the notification: the answer to a request (extras REQUEST and ACCEPT). */
     static final String ACTION_ANSWER = "app.dongledrop.ANSWER", REQUEST = "request", ACCEPT = "accept";
-    private static final int[][] ADAPTERS = {{0x2357, 0x012e}};
+    /** The adapter this is tested with, a TP-Link Archer T3U Nano: vendor and product ID. */
+    private static final int TESTED = 0x2357012e;
     /** Apple's Bluetooth company ID, the key of the AirDrop advert's manufacturer data. */
     private static final int APPLE = 0x004c;
     private static final int LOG_LINES = 400;
@@ -142,6 +149,7 @@ final class Engine {
 
     private final Context c;
     private final UsbManager usb;
+    private final Set<Integer> adapters;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService jobs = Executors.newSingleThreadExecutor(r -> new Thread(r, "job"));
     private final ExecutorService saves = Executors.newSingleThreadExecutor(r -> new Thread(r, "save"));
@@ -212,6 +220,7 @@ final class Engine {
     private Engine(Context c) {
         this.c = c;
         usb = c.getSystemService(UsbManager.class);
+        adapters = adapters(c);
         IntentFilter f = new IntentFilter(ACTION_PERMISSION);
         f.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
@@ -276,12 +285,33 @@ final class Engine {
 
     /** The adapter, if it is plugged in. */
     UsbDevice adapter() {
+        UsbDevice found = null;
         for (UsbDevice d : usb.getDeviceList().values()) {
-            for (int[] a : ADAPTERS) {
-                if (d.getVendorId() == a[0] && d.getProductId() == a[1]) return d;
-            }
+            if (adapters.contains(id(d)) && (found == null || tested(d))) found = d;
         }
-        return null;
+        return found;
+    }
+
+    static boolean tested(UsbDevice d) {
+        return id(d) == TESTED;
+    }
+
+    private static int id(UsbDevice d) {
+        return d.getVendorId() << 16 | d.getProductId();
+    }
+
+    /** The adapters in device_filter.xml, which also has Android open the app for them. */
+    private static Set<Integer> adapters(Context c) {
+        Set<Integer> all = new HashSet<>();
+        try (XmlResourceParser p = c.getResources().getXml(R.xml.device_filter)) {
+            while (p.next() != XmlPullParser.END_DOCUMENT) {
+                if (p.getEventType() != XmlPullParser.START_TAG || !p.getName().equals("usb-device")) continue;
+                all.add(p.getAttributeIntValue(null, "vendor-id", 0) << 16 | p.getAttributeIntValue(null, "product-id", 0));
+            }
+        } catch (IOException | XmlPullParserException e) {
+            throw new IllegalStateException(e);
+        }
+        return all;
     }
 
     /** Files are on their way, or a person is being asked, here or on the other device. */
