@@ -226,11 +226,11 @@ mod tests {
         let (a, b) = (temp(b"a video"), temp(b"a photo"));
         // The app's handle is wherever its last read left it: we read from the start anyway.
         (&a).seek(SeekFrom::End(0)).unwrap();
-        let app = std::thread::spawn(move || offer(&listener, &[("PXL 1.mp4", &a), ("사진.jpg", &b)]));
+        let app = std::thread::spawn(move || offer(&listener, &[("PXL 1.mp4", &a), ("été.jpg", &b)]));
         let got = receive_files(&name).unwrap();
         app.join().unwrap().unwrap();
         let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["PXL 1.mp4", "사진.jpg"]);
+        assert_eq!(names, ["PXL 1.mp4", "été.jpg"]);
         // The same open file as the app's, offset and all: the sender reads at offsets.
         let mut buf = [0u8; 16];
         let n = std::os::unix::fs::FileExt::read_at(&*got[1].1, &mut buf, 0).unwrap();

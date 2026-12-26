@@ -1,5 +1,5 @@
-//! RTL8822B 베이스밴드와 RF: 표, 채널 전환, 안테나 경로, 보정 (rtw88 phy.c, rtw8822b.c, coex.c,
-//! bf.c; BSD-3-Clause).
+//! The RTL8822B's baseband and RF: tables, channel changes, antenna paths, calibration (rtw88's
+//! phy.c, rtw8822b.c, coex.c and bf.c; BSD-3-Clause).
 use std::io;
 
 use super::{Rtl8822b, power};
@@ -15,7 +15,7 @@ const BB_PATH_A: u8 = 1;
 const BB_PATH_B: u8 = 2;
 const BB_PATH_AB: u8 = 3;
 
-/// 두 번 읽는 사이에 PHY가 센 것: 오경보, 그리고 (정상, CRC 실패) MPDU.
+/// What the PHY counted between two reads: false alarms, and MPDUs as (good, CRC failed).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PhyCounters {
     pub false_alarms: u32,
@@ -41,18 +41,19 @@ impl Bw {
     }
 }
 
-/// 채널: 주 20 MHz 채널, 폭, 그 폭의 중심 채널.
+/// A channel: the primary 20 MHz channel, the width, and that width's centre channel.
 #[derive(Debug, Clone, Copy)]
 pub struct Channel {
     pub primary: u8,
     pub bw: Bw,
     pub center: u8,
-    /// rtw88의 primary_ch_idx (RTW_SC_*): 0 상관없음, 1 위, 2 아래, 3 맨 위, 4 맨 아래.
+    /// rtw88's primary_ch_idx (RTW_SC_*): 0 don't care, 1 upper, 2 lower, 3 uppermost, 4 lowest.
     pub sc: u8,
 }
 
 impl Channel {
-    /// `primary`를 담는 이 폭의 채널 (5 GHz 40/80 MHz 블록은 36/149에서 시작).
+    /// The channel of this width that holds `primary` (5 GHz blocks of 40 and 80 MHz start at 36
+    /// and 149).
     pub fn new(primary: u8, mhz: u16) -> Channel {
         let bw = match mhz {
             80 if primary > 14 => Bw::B80,
@@ -66,9 +67,10 @@ impl Channel {
                 if lower { (primary + 2, 2) } else { (primary - 2, 1) }
             }
             Bw::B80 => {
-                let pos = (primary as i32 - 36).rem_euclid(16) / 4; // 가장 낮은 것부터 0..3
+                let pos = (primary as i32 - 36).rem_euclid(16) / 4; // 0 to 3 from the lowest
                 let center = (primary as i32 + 6 - 4 * pos) as u8;
-                // rtw_update_channel: 중심보다 아래면 10 MHz 떨어진 것이 LOWER, 아니면 LOWEST.
+                // rtw_update_channel: below the centre, the one 10 MHz away is LOWER, the other
+                // LOWEST.
                 let sc = match pos {
                     0 => 4,
                     1 => 2,
@@ -92,7 +94,7 @@ mod tests {
 
     #[test]
     fn channel_blocks() {
-        // 80 MHz 블록 149-161 (중심 155): 가장 낮은 것부터 매긴 rtw88의 서브채널 번호.
+        // The 80 MHz block 149 to 161 (centre 155): rtw88's subchannel numbers, from the lowest.
         let sc: Vec<(u8, u8)> = [149, 153, 157, 161]
             .iter()
             .map(|&p| (Channel::new(p, 80).center, Channel::new(p, 80).sc))
@@ -128,7 +130,7 @@ enum Table {
 }
 
 impl Rtl8822b {
-    /// 이 칩의 조건(컷, USB, efuse RFE 형식)으로 하는 rtw_parse_tbl_phy_cond.
+    /// rtw_parse_tbl_phy_cond with this chip's conditions (cut, USB, the efuse's RFE type).
     fn load_table(&self, data: &[u32], kind: Table) -> io::Result<usize> {
         let r = &self.regs;
         let drv_cut = if self.cut != 0 { self.cut as u32 } else { 15 };
@@ -190,7 +192,7 @@ impl Rtl8822b {
         Ok(writes)
     }
 
-    /// rtw8822b_phy_set_param: BB/RF 전원을 올리고 표를 불러옵니다.
+    /// rtw8822b_phy_set_param: powers up BB and RF and loads the tables.
     pub fn phy_set_param(&self) -> io::Result<()> {
         let r = &self.regs;
         r.set8(REG_SYS_FUNC_EN, BIT_FEN_BB_RSTB | BIT_FEN_BB_GLB_RST)?;
@@ -216,7 +218,7 @@ impl Rtl8822b {
         r.set32(REG_RXPSEL, BIT_RX_PSEL_RST)?;
         let paths = if self.rf_paths > 1 { BB_PATH_AB } else { BB_PATH_A };
         self.config_trx_mode(paths, paths, 149)?;
-        // rtw_phy_init -> rtw8822b_adaptivity_init: EDCCA 문턱을 최대로.
+        // rtw_phy_init -> rtw8822b_adaptivity_init: EDCCA threshold to its maximum.
         r.w32m(0x8a4, MASKBYTE0, 0x7f)?;
         r.w32m(0x8a4, MASKBYTE1, 0x7f)?;
         r.clr32(REG_TX_PTCL_CTRL, BIT_DIS_EDCCA)?;
@@ -224,7 +226,7 @@ impl Rtl8822b {
         r.w32m(REG_EDCCA_SOURCE, BIT_SOURCE_OPTION, 1)?;
         r.w32m(REG_EDCCA_POW_MA, BIT_MA_LEVEL, 0)?;
         r.set32(REG_EDCCA_DECISION, BIT_EDCCA_OPTION)?;
-        // rtw8822b_phy_rfe_init: 칩 최상위 mux, s0/s1의 RFE를 출력으로.
+        // rtw8822b_phy_rfe_init: the chip's top-level mux, with s0/s1's RFE as outputs.
         r.w32m(0x64, (1 << 29) | (1 << 28), 0x3)?;
         r.w32m(0x4c, (1 << 26) | (1 << 25), 0x0)?;
         r.w32m(0x40, 1 << 2, 0x1)?;
@@ -251,7 +253,7 @@ impl Rtl8822b {
     }
 
     fn rfe_ifem(&self) -> bool {
-        // rtw8822b_rfe_info: 형식 2는 iFEM 2.4 GHz / eFEM 5 GHz, 3과 5는 iFEM.
+        // rtw8822b_rfe_info: type 2 is iFEM on 2.4 GHz and eFEM on 5 GHz; 3 and 5 are iFEM.
         self.efuse.rfe_option != 2
     }
 
@@ -298,7 +300,8 @@ impl Rtl8822b {
             (false, true) => 2,
             (false, false) => 3,
         };
-        // 열마다 (reg82c, reg830, reg838): iFEM-ext (형식 3, 5); iFEM 2G / eFEM 5G (형식 2).
+        // (reg82c, reg830, reg838) for each column: iFEM-ext (types 3 and 5); iFEM 2G / eFEM 5G
+        // (type 2).
         const IFEM_EXT: [[u32; 4]; 3] = [
             [0x75da8010, 0x75da8010, 0x75da8010, 0x75da8010],
             [0x79a0eaaa, 0x97a0eaac, 0x79a0eaaa, 0x79a0eaaa],
@@ -405,15 +408,16 @@ impl Rtl8822b {
         self.set_channel_rfe(ch, rx, tx)
     }
 
-    /// 같은 중심과 폭에서 주 20 MHz 채널만 바꿉니다: BB가 받는 주 채널(REG_ADCCLK)과 MAC이 보내는
-    /// 부대역(REG_DATA_SC). RF와 이득은 그대로라 USB 전송 몇 번이면 됩니다 (AWDL 상대의 슬롯을 따라
-    /// 80 MHz 안에서 옮길 때).
+    /// Changes only the primary 20 MHz channel, keeping the centre and the width: the primary
+    /// channel the BB receives (REG_ADCCLK) and the subband the MAC sends in (REG_DATA_SC). RF and
+    /// gain stay as they are, so it takes only a few USB transfers (for following an AWDL peer's
+    /// slots within the 80 MHz).
     pub fn set_primary(&self, c: Channel) -> io::Result<()> {
         self.set_bb_primary(c)?;
         self.set_mac_primary(c)
     }
 
-    /// rtw8822b_set_channel_bb의 폭과 주 채널 부분.
+    /// The width and primary channel part of rtw8822b_set_channel_bb.
     fn set_bb_primary(&self, c: Channel) -> io::Result<()> {
         let r = &self.regs;
         let mut v = r.r32(REG_ADCCLK)?;
@@ -432,7 +436,7 @@ impl Rtl8822b {
         r.w32(REG_ADCCLK, v)
     }
 
-    /// rtw_set_channel_mac의 송신 부대역.
+    /// rtw_set_channel_mac's transmit subband.
     fn set_mac_primary(&self, c: Channel) -> io::Result<()> {
         let txsc20 = c.sc as u32;
         let txsc40 = if c.bw == Bw::B80 {
@@ -443,7 +447,7 @@ impl Rtl8822b {
         self.regs.w8(REG_DATA_SC, ((txsc20 & 0xf) | ((txsc40 & 0xf) << 4)) as u8)
     }
 
-    /// rtw8822b_set_channel과 rtw_set_channel_mac.
+    /// rtw8822b_set_channel and rtw_set_channel_mac.
     pub fn set_channel(&self, c: Channel) -> io::Result<()> {
         let r = &self.regs;
         let ch = c.center;
@@ -594,7 +598,7 @@ impl Rtl8822b {
         Ok(())
     }
 
-    /// rtw8822b_do_iqk: 펌웨어가 이 채널에서 IQ 불균형과 LO 누설을 보정합니다.
+    /// rtw8822b_do_iqk: the firmware corrects IQ imbalance and LO leakage on this channel.
     pub fn iqk(&self) -> io::Result<u32> {
         let r = &self.regs;
         self.h2c_pkt(0x0e, &[0])?;
@@ -612,7 +616,8 @@ impl Rtl8822b {
         Ok(fail)
     }
 
-    /// rtw_coex_power_on_setting + rtw_coex_init_hw_config(wifi_only): 안테나는 Wi-Fi 것입니다.
+    /// rtw_coex_power_on_setting + rtw_coex_init_hw_config(wifi_only): the antenna belongs to
+    /// Wi-Fi.
     pub fn coex_wifi_only(&self) -> io::Result<()> {
         let r = &self.regs;
         r.set8(REG_SYS_FUNC_EN, BIT_FEN_BB_GLB_RST | BIT_FEN_BB_RSTB)?;
@@ -636,12 +641,12 @@ impl Rtl8822b {
         r.set8(REG_QUEUE_CTRL, BIT_PTA_WL_TX_EN)?;
         r.clr8(REG_QUEUE_CTRL, BIT_PTA_EDCCA_EN)?;
         r.set16(REG_BT_COEX_V2, BIT_GNT_BT_POLARITY)?;
-        // 송신 응답(ACK, BA, CTS)과 비콘을 Wi-Fi 높은 우선순위로
+        // Transmit responses (ACK, BA, CTS) and beacons at Wi-Fi's high priority
         for bit in [3u32, 4, 27] {
             r.w8m(REG_BT_COEX_TABLE_H + bit / 8, 1 << (bit % 8), 1)?;
         }
-        // COEX_SET_ANT_WONLY: GNT_BT 소프트웨어 low, GNT_WL 소프트웨어 high, 경로는 Wi-Fi 것,
-        // 안테나 스위치(RFE ctrl 8/9의 DPDT)는 Wi-Fi 쪽으로.
+        // COEX_SET_ANT_WONLY: GNT_BT low and GNT_WL high by software, the path is Wi-Fi's, and the
+        // antenna switch (the DPDT on RFE ctrl 8/9) points to Wi-Fi.
         ind(LTE_COEX_CTRL, 0xc000, 1)?;
         ind(LTE_COEX_CTRL, 0x0c00, 1)?;
         ind(LTE_COEX_CTRL, 0x3000, 3)?;
@@ -662,7 +667,7 @@ impl Rtl8822b {
         r.w8m(REG_SYS_SDIO_CTRL + 3, BIT_DBG_GNT_WL_BT >> 24, 0)
     }
 
-    /// 모든 경로의 초기 이득 (IGI).
+    /// The initial gain (IGI) of every path.
     pub fn set_igi(&self, igi: u8) -> io::Result<()> {
         self.regs.w32m(0xc50, 0x7f, igi as u32)?;
         if self.rf_paths > 1 {
@@ -675,13 +680,13 @@ impl Rtl8822b {
         Ok(self.regs.r32m(0xc50, 0x7f)? as u8)
     }
 
-    /// rtw8822b_false_alarm_statistics: 지난 호출 뒤 OFDM (켜져 있으면 CCK도) 오경보.
+    /// rtw8822b_false_alarm_statistics: OFDM (and CCK, if on) false alarms since the last call.
     pub fn false_alarms(&self) -> io::Result<u32> {
         Ok(self.counters()?.false_alarms)
     }
 
-    /// rtw8822b_false_alarm_statistics: 지난 호출 뒤 채널의 모든 송신자에 대한 오경보와 MPDU CRC
-    /// 결과. 그다음 카운터를 리셋합니다 (REG_CNTRST).
+    /// rtw8822b_false_alarm_statistics: false alarms and MPDU CRC results since the last call, for
+    /// every sender on the channel. Then resets the counters (REG_CNTRST).
     pub fn counters(&self) -> io::Result<PhyCounters> {
         let r = &self.regs;
         let cck_on = r.r32(0x808)? & (1 << 28) != 0;
@@ -706,8 +711,8 @@ impl Rtl8822b {
         Ok(c)
     }
 
-    /// rtw_bf_enable_bfee_su: `bfer`의 측정(NDPA + NDP)에 압축 빔포밍 보고로 답해, 상대가 우리
-    /// 쪽으로 빔을 맞추게 합니다. `sound_dim`은 측정 차원 - 1.
+    /// rtw_bf_enable_bfee_su: answers `bfer`'s soundings (NDPA + NDP) with compressed beamforming
+    /// reports, so that it aims its beam at us. `sound_dim` is the sounding dimension minus 1.
     pub fn bfee_su(&self, bfer: [u8; 6], sound_dim: u8) -> io::Result<()> {
         let r = &self.regs;
         let nc = (self.rf_paths as u32) - 1;

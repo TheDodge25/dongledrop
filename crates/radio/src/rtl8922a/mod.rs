@@ -1,6 +1,7 @@
-//! Realtek RTL8912AU (RTL8922A 계열, Wi-Fi 7) USB 어댑터, 예: ipTIME BE6500UA. Linux rtw89에서
-//! BSD-3-Clause로 옮기는 중입니다 (NOTICE.md): 지금은 USB 3 전환, 전원 켜기, eFuse, 펌웨어 내려받기.
-//! 레지스터 주소는 24비트이고, 제조사 요청의 wValue/wIndex로 나뉘어 갑니다 ([Usb::read_wide]).
+//! USB adapters with Realtek's RTL8912AU (RTL8922A family, Wi-Fi 7), such as the ipTIME BE6500UA.
+//! Ported from Linux's rtw89 under BSD-3-Clause (NOTICE.md). This file switches to USB 3, powers
+//! the chip up, reads the eFuse and downloads the firmware. Register addresses have 24 bits, split
+//! over the vendor request's wValue and wIndex ([Usb::read_wide]).
 use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -18,34 +19,36 @@ mod rfk;
 pub mod rx;
 mod tx;
 mod txpwr;
-// rtw89의 reg.h에서 생성: 손으로 고치거나 rustfmt로 정렬하지 않습니다 (tools/gen_rtw89.py).
+// Generated from rtw89's reg.h: not edited by hand or formatted (tools/gen_rtw89.py).
 #[rustfmt::skip]
 mod generated;
 
 pub use chan::{Band, Bw, Chan};
 pub use dm::DigReport;
-/// 레지스터 정의 (시험 도구가 직접 읽을 때).
+/// Register definitions (for test tools that read them directly).
 pub use generated::regs;
 use generated::regs::*;
 pub use rfk::RfkResult;
 pub use tx::{BACAM_STATIC_NUM, HwRate, TX_DESC_SIZE, TxAgg, TxFrame};
 pub use txpwr::TxPowerTables;
 
-/// Realtek의 RTL8922A 펌웨어 (linux-firmware rtw89/rtw8922a_fw-4.bin, 수정 없이 재배포 가능).
+/// Realtek's firmware for the RTL8922A (rtw89/rtw8922a_fw-4.bin in linux-firmware, which may be
+/// redistributed unmodified).
 pub static FIRMWARE: &[u8] = include_bytes!("../../firmware/rtw8922a_fw-4.bin");
 
-/// 이 드라이버로 여는 USB ID (시험한 것: ipTIME BE6500UA, Realtek 기본 ID).
+/// USB IDs this driver opens (tested: ipTIME BE6500UA, which has Realtek's own ID).
 pub const USB_IDS: &[UsbId] = &[UsbId::RTL8912AU];
 
-/// H2C와 펌웨어 조각 앞의 서술자 (rtw89_rxdesc_short_v2 크기, 첫 dword만 씀).
+/// The descriptor before an H2C or a piece of firmware (as large as rtw89_rxdesc_short_v2, with
+/// only its first dword used).
 const H2C_DESC_SIZE: usize = 24;
 const RX_TYPE_H2C: u32 = 13;
 const RX_TYPE_FWDL: u32 = 14;
-/// 길이가 512의 배수인 전송을 피하려고 덧붙이는 바이트 (RTW89_USB_MOD512_PADDING).
+/// Bytes added to avoid transfers whose length is a multiple of 512 (RTW89_USB_MOD512_PADDING).
 const MOD512_PADDING: usize = 4;
-/// 벌크 OUT 순서에서 H2C 채널의 자리 (rtw8922a_usb_info.bulkout_id[RTW89_DMA_H2C]).
+/// The H2C channel's place among the bulk OUTs (rtw8922a_usb_info.bulkout_id[RTW89_DMA_H2C]).
 const BULKOUT_H2C: usize = 2;
-/// H2C 머리말 (fwcmd_hdr).
+/// The H2C header (fwcmd_hdr).
 const H2C_HEADER_LEN: usize = 8;
 const H2C_CAT_MAC: u32 = 1;
 const H2C_CL_MAC_FWDL: u32 = 3;
@@ -53,9 +56,9 @@ const H2C_FUNC_MAC_FWHDR_DL: u32 = 0;
 /// rtw89_fwdl_status
 const FWDL_WCPU_FW_INIT_RDY: u8 = 7;
 const CHIP_CAV: u8 = 0;
-/// rtw89_bbmcu_write32의 BB MCU 주소 공간.
+/// The BB MCU's address space in rtw89_bbmcu_write32.
 const BBMCU_ADDR_OFFSET: u32 = 0x30000;
-/// rtw8922a.c의 bb_mcu0_init_reg.
+/// bb_mcu0_init_reg in rtw8922a.c.
 const BB_MCU0_INIT: [(u32, u32); 10] = [
     (0x6990, 0x0000_0000),
     (0x6994, 0x0000_0000),
@@ -82,12 +85,12 @@ const XTAL_SI_CHIP_ID_H: u8 = 0xfe;
 const EFUSE_SEC_START: u32 = 0x1580;
 const EFUSE_FV_OFFSET: u32 = 0x17ca;
 
-/// mask 자리의 값.
+/// The value of the field under `mask`.
 fn get(v: u32, mask: u32) -> u32 {
     (v & mask) >> mask.trailing_zeros()
 }
 
-/// mask 자리를 x로 바꾼 값.
+/// `v` with the field under `mask` set to `x`.
 fn put(v: u32, mask: u32, x: u32) -> u32 {
     (v & !mask) | ((x << mask.trailing_zeros()) & mask)
 }
@@ -96,36 +99,39 @@ fn timeout(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, what.to_string())
 }
 
-/// 펌웨어가 칩에서 돌기 전까지의 RTL8912AU.
+/// An RTL8912AU.
 pub struct Rtl8922a {
     pub usb: Usb,
-    /// 칩 컷 (rtw89_hal::cv; eFuse에 따로 적혀 있으면 그것).
+    /// The chip's cut (rtw89_hal::cv, or the one in the eFuse if it has its own).
     pub cv: u8,
     pub usb3: bool,
-    /// 보안 부팅 칩이면 서명 키 선택.
+    /// Which signature key to use, for a secure-boot chip.
     pub secure: Option<fw::Secure>,
-    /// eFuse의 RFE 종류(보드 배선)와 크리스털 보정값 ([Rtl8922a::read_efuse_rf]).
+    /// The eFuse's RFE type (how the board is wired) and crystal trim ([Rtl8922a::read_efuse_rf]).
     pub rfe: u8,
     pub xtal_k: u8,
-    /// A-die 번호 (rtw89_hal::aid): 펌웨어의 칩 변형별 요소를 고를 때.
+    /// The A-die's number (rtw89_hal::aid), for picking the firmware's elements for a chip variant.
     pub aid: u16,
-    /// 송신 출력 표와 대역별 규제 ([Rtl8922a::set_channel]이 채널마다 씁니다).
+    /// The transmit power tables and each band's regulation ([Rtl8922a::set_channel] writes them
+    /// for every channel).
     txpwr: Option<(TxPowerTables, [u8; 3])>,
     h2c_seq: AtomicU8,
-    /// 펌웨어의 BB 이득 표 ([Rtl8922a::phy_init]에서 읽음).
+    /// The firmware's BB gain table (read by [Rtl8922a::phy_init]).
     gain: Box<phy::BbGain>,
-    /// RF 보정 결과를 담는 표의 채널들 (rtw89_rfk_mcc_info_data; [Rtl8922a::set_channel]).
+    /// The channels of the tables that hold RF calibration results (rtw89_rfk_mcc_info_data;
+    /// [Rtl8922a::set_channel]).
     rfk_tbl: Mutex<[Option<Chan>; chan::RFK_TABLES]>,
 }
 
 impl Rtl8922a {
-    /// 어댑터를 열고 채널 c에 올려 RF 보정까지 마칩니다 (rtw89_core_start, 채널 설정, RF 보정).
-    /// country(ISO 3166 두 글자)의 규제로 송신 출력을 정하고, 모르면 세계 공통 한도를 씁니다.
+    /// Opens the adapter and brings it up on channel `c`, RF calibration included
+    /// (rtw89_core_start, setting the channel, RF calibration). The transmit power follows the
+    /// rules of `country` (two letters, ISO 3166), or the worldwide limits if it is unknown.
     pub fn start(c: &Chan, country: Option<[u8; 2]>) -> io::Result<(Rtl8922a, Vec<RfkResult>)> {
         Self::start_with(UsbId::RTL8912AU, c, country)
     }
 
-    /// [Rtl8922a::start]와 같지만 USB ID를 고릅니다.
+    /// [Rtl8922a::start] for a given USB ID.
     pub fn start_with(id: UsbId, c: &Chan, country: Option<[u8; 2]>) -> io::Result<(Rtl8922a, Vec<RfkResult>)> {
         let mut chip = Rtl8922a::open_with(id)?;
         chip.power_on()?;
@@ -146,14 +152,15 @@ impl Rtl8922a {
         Ok((chip, rfk))
     }
 
-    /// 어댑터를 엽니다. USB 2로 붙어 있으면 USB 3으로 다시 연결하게 하고 기다립니다
-    /// (rtw89_usb_switch_mode_be; USB 2 포트면 한 번 시도한 표시가 남아 다시 하지 않습니다).
+    /// Opens the adapter. If it is attached as USB 2, has it reconnect as USB 3 and waits
+    /// (rtw89_usb_switch_mode_be; on a USB 2 port, a mark that this was tried stays, so it isn't
+    /// tried again).
     pub fn open() -> io::Result<Self> {
         Self::open_with(UsbId::RTL8912AU)
     }
 
-    /// [Rtl8922a::open]과 같지만 USB ID를 고릅니다. 막 꽂은 어댑터는 WinUSB가 잡기 전에 목록에 나올
-    /// 수 있어 3초까지 기다립니다.
+    /// [Rtl8922a::open] for a given USB ID. An adapter just plugged in may not be there yet, so it
+    /// waits for up to 3 s.
     pub fn open_with(id: UsbId) -> io::Result<Self> {
         let t0 = Instant::now();
         let mut usb = loop {
@@ -175,7 +182,7 @@ impl Rtl8922a {
             };
         }
         let usb3 = usb.max_packet >= 1024;
-        // rtw89는 첫 번째 벌크 IN(in_pipe[0])으로 받습니다.
+        // rtw89 receives on the first bulk IN (in_pipe[0]).
         usb.bulk_in = usb.bulk_ins[0];
         let mut chip = Rtl8922a {
             usb,
@@ -194,7 +201,7 @@ impl Rtl8922a {
         Ok(chip)
     }
 
-    /// USB 3 전환을 요청했으면 true (장치가 곧 끊겼다가 다시 붙습니다).
+    /// true if it asked for the switch to USB 3 (the device is about to disconnect and come back).
     fn switch_to_usb3(usb: &Usb) -> io::Result<bool> {
         let mut pad = usb.read_wide(R_BE_PAD_CTRL2, 4)?;
         if get(pad, B_BE_MATCH_CNT) == USB_SWITCH_DELAY {
@@ -204,12 +211,12 @@ impl Rtl8922a {
         pad |= B_BE_RSM_EN_V1 | B_BE_NO_PDN_CHIPOFF_V1 | B_BE_USB_AUTO_INSTALL_MASK | B_BE_USB23_SW_MODE;
         pad &=
             !(B_BE_USB3_FORCE | B_BE_USB2_FORCE | B_BE_FORCE_U3_CK | B_BE_FORCE_U2_CK | B_BE_FORCE_CLK_U2 | B_BE_USB3_GEN_MODE | B_BE_USB3_LANE_MODE);
-        // 장치가 바로 끊기므로 응답 실패는 괜찮습니다.
+        // The device disconnects at once, so a missing answer is fine.
         let _ = usb.write_wide(R_BE_PAD_CTRL2, pad, 4);
         Ok(true)
     }
 
-    // 레지스터 접근 (rtw89_read32 등).
+    // Register access (rtw89_read32 and the like).
     pub fn r32(&self, a: u32) -> io::Result<u32> {
         self.usb.read_wide(a, 4)
     }
@@ -253,7 +260,7 @@ impl Rtl8922a {
         self.w16(a, put(self.r16(a)? as u32, mask, x) as u16)
     }
 
-    /// done(값)이 참이 될 때까지 읽습니다.
+    /// Reads until done(value) is true.
     fn poll(&self, a: u32, ms: u64, what: &str, done: impl Fn(u32) -> bool) -> io::Result<u32> {
         let t = Instant::now();
         loop {
@@ -267,7 +274,7 @@ impl Rtl8922a {
         }
     }
 
-    /// 크리스털 쪽 SI 레지스터 쓰기 (rtw89_mac_write_xtal_si_be).
+    /// Writes an SI register on the crystal's side (rtw89_mac_write_xtal_si_be).
     fn xtal_si_write(&self, offset: u8, val: u8, mask: u8) -> io::Result<()> {
         let v = put(0, B_BE_WL_XTAL_SI_ADDR_MASK, offset as u32)
             | put(0, B_BE_WL_XTAL_SI_DATA_MASK, val as u32)
@@ -279,7 +286,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// 크리스털 쪽 SI 레지스터 읽기 (rtw89_mac_read_xtal_si_be).
+    /// Reads an SI register on the crystal's side (rtw89_mac_read_xtal_si_be).
     fn xtal_si_read(&self, offset: u8) -> io::Result<u8> {
         let v = put(0, B_BE_WL_XTAL_SI_ADDR_MASK, offset as u32) | put(0, B_BE_WL_XTAL_SI_MODE_MASK, XTAL_SI_NORMAL_READ) | B_BE_WL_XTAL_SI_CMD_POLL;
         self.w32(R_BE_WLAN_XTAL_SI_CTRL, v)?;
@@ -287,19 +294,19 @@ impl Rtl8922a {
         Ok(get(v, B_BE_WL_XTAL_SI_DATA_MASK) as u8)
     }
 
-    /// 크리스털 용량 조정값 (XTAL_SI_XTAL_SC_XI, _XO): 주파수 오차를 맞출 때 rtw89와 공식 드라이버가 둘을
-    /// 같은 값으로 씁니다.
+    /// The crystal's capacitance trim (XTAL_SI_XTAL_SC_XI, _XO). rtw89 and the vendor's driver give
+    /// both the same value when they correct a frequency error.
     fn xtal_cap(&self) -> io::Result<(u8, u8)> {
         Ok((self.xtal_si_read(0x04)?, self.xtal_si_read(0x05)?))
     }
 
-    /// [Rtl8922a::xtal_cap]을 바꿉니다 (공식 드라이버처럼 XO 다음 XI).
+    /// Changes [Rtl8922a::xtal_cap] (XO, then XI, as the vendor's driver does).
     fn set_xtal_cap(&self, cap: u8) -> io::Result<()> {
         self.xtal_si_write(0x05, cap, 0xff)?;
         self.xtal_si_write(0x04, cap, 0xff)
     }
 
-    /// 켜기 전에 칩을 꺼진 상태로 맞춥니다 (rtw89_mac_reset_pwr_state_be).
+    /// Puts the chip into the off state before it is powered up (rtw89_mac_reset_pwr_state_be).
     fn reset_pwr_state(&self) -> io::Result<()> {
         let v = (self.r32(R_BE_SYSON_FSM_MON)? & WLAN_FSM_MASK) | WLAN_FSM_SET;
         self.w32(R_BE_SYSON_FSM_MON, v)?;
@@ -331,18 +338,19 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// 전원 켜기 (rtw89_mac_power_switch(on) + rtw8922a_pwr_on_func), 그리고 eFuse의 컷과 보안
-    /// 부팅 정보.
+    /// Powers up (rtw89_mac_power_switch(on) + rtw8922a_pwr_on_func), then reads the cut and the
+    /// secure-boot information from the eFuse.
     pub fn power_on(&mut self) -> io::Result<()> {
-        // rtw89_mac_power_switch_boot_mode: USB로 처음 붙으면 부트 모드일 수 있습니다.
+        // rtw89_mac_power_switch_boot_mode: just after it attaches over USB, it may be in boot
+        // mode.
         if get(self.r32(R_AX_GPIO_MUXCFG)?, B_AX_BOOT_MODE) != 0 {
             self.clr32(R_AX_SYS_PW_CTRL, B_AX_APFN_ONMAC)?;
             self.clr32(R_AX_SYS_STATUS1, B_AX_AUTO_WLPON)?;
             self.clr32(R_AX_GPIO_MUXCFG, B_AX_BOOT_MODE)?;
             self.clr32(R_AX_RSV_CTRL, B_AX_R_DIS_PRST)?;
         }
-        // 앞 세션이 칩을 켜 둔 채 끝났으면 아날로그와 RF까지 모두 끄고 다시 켭니다 (rtw89_mac_pwr_on이
-        // 이미 켜진 칩에 하는 것).
+        // If the last session ended with the chip on, turns everything off, analog and RF included,
+        // and on again (what rtw89_mac_pwr_on does with a chip that is on).
         if get(self.r32(R_BE_IC_PWR_STATE)?, B_BE_WLMAC_PWR_STE_MASK) == MAC_AX_MAC_ON {
             self.pwr_off()?;
         }
@@ -439,7 +447,7 @@ impl Rtl8922a {
         )?;
         self.set32(R_BE_FEN_RST_ENABLE, B_BE_FEN_BB_IP_RSTN | B_BE_FEN_BBPLAT_RSTB)?;
 
-        // rtw89_mac_power_switch의 켠 뒤: eFuse의 컷과 보안 부팅.
+        // What rtw89_mac_power_switch does after power-on: the eFuse's cut and secure boot.
         let fv = self.efuse_read(EFUSE_FV_OFFSET & !3, 4)?;
         let ecv = fv[(EFUSE_FV_OFFSET & 3) as usize] >> 4;
         if ecv != 15 {
@@ -449,7 +457,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// 물리 eFuse를 4바이트씩 읽습니다 (rtw89_dump_physical_efuse_map_be, ddv).
+    /// Reads the physical eFuse, 4 bytes at a time (rtw89_dump_physical_efuse_map_be, ddv).
     pub fn efuse_read(&self, addr: u32, size: u32) -> io::Result<Vec<u8>> {
         // rtw89_cnv_efuse_state_be(false)
         self.clr32(R_BE_WL_BT_PWR_CTRL, B_BE_BT_DISN_EN)?;
@@ -490,7 +498,8 @@ impl Rtl8922a {
         result.map(|_| map)
     }
 
-    /// 보안 부팅 칩인지 (rtw89_efuse_read_fw_secure_be). 아직 키 선택은 옮기지 않았습니다.
+    /// Whether this is a secure-boot chip (rtw89_efuse_read_fw_secure_be). Choosing its key isn't
+    /// ported yet.
     fn efuse_secure(&self) -> io::Result<Option<fw::Secure>> {
         let map = self.efuse_read(EFUSE_SEC_START, 4)?;
         let sb_cryp_sel = u16::from_le_bytes([map[2], map[3]]);
@@ -503,7 +512,8 @@ impl Rtl8922a {
         ))
     }
 
-    /// H2C 채널로 펌웨어 명령이나 펌웨어 조각 하나를 보냅니다 (rtw89_usb_tx_write_fwcmd).
+    /// Sends one firmware command or piece of firmware through the H2C channel
+    /// (rtw89_usb_tx_write_fwcmd).
     fn h2c_tx(&self, payload: &[u8], fwdl: bool) -> io::Result<()> {
         let mut pkt_size = payload.len();
         let mut buf = vec![0u8; H2C_DESC_SIZE];
@@ -518,7 +528,8 @@ impl Rtl8922a {
         self.usb.bulk_write(self.usb.bulk_out[BULKOUT_H2C], &buf)
     }
 
-    /// H2C 명령 하나 (rtw89_h2c_pkt_set_hdr): 분류, 묶음, 기능, 받음/끝남 응답 요청.
+    /// One H2C command (rtw89_h2c_pkt_set_hdr): category, class, function, and whether to ask for
+    /// an answer when it is received and when it is done.
     pub fn h2c(&self, cat: u32, class: u32, func: u32, rack: bool, dack: bool, payload: &[u8]) -> io::Result<()> {
         let len = payload.len();
         let seq = self.h2c_seq.fetch_add(1, Ordering::Relaxed);
@@ -531,7 +542,8 @@ impl Rtl8922a {
         self.h2c_tx(&pkt, false)
     }
 
-    /// 펌웨어 내려받기 상태 (fwdl_get_status_be): 기다리는 일이 끝났으면 FWDL_WCPU_FW_INIT_RDY.
+    /// The state of the firmware download (fwdl_get_status_be): FWDL_WCPU_FW_INIT_RDY once what we
+    /// wait for is done.
     fn fwdl_status(&self, done_bit: Option<u32>) -> io::Result<u8> {
         let v = self.r32(R_BE_WCPU_FW_CTRL)?;
         if let Some(bit) = done_bit
@@ -544,8 +556,9 @@ impl Rtl8922a {
         Ok(MAP.get(st).copied().unwrap_or(st as u8))
     }
 
-    /// 레지스터로 주고받는 펌웨어 명령 (rtw89_fw_msg_reg): 머리말 2바이트 + 내용 len바이트를 보내고
-    /// 응답 네 워드를 받습니다. 응답 w0의 아래 7비트가 응답 종류입니다.
+    /// A firmware command exchanged through registers (rtw89_fw_msg_reg): sends a 2-byte header and
+    /// `content_len` bytes, and gets four words back. The low 7 bits of the answer's w0 are its
+    /// type.
     pub fn h2c_reg(&mut self, id: u32, words: [u32; 4], content_len: u32) -> io::Result<[u32; 4]> {
         self.poll(R_BE_H2CREG_CTRL, 5, "H2C registers free", |v| v & 0xff == 0)?;
         let mut w = words;
@@ -595,12 +608,13 @@ impl Rtl8922a {
         }
     }
 
-    /// WLAN CPU 상태 (WCPU_FW_CTRL)와 지금 실행 위치 (PC): 펌웨어가 도는지 볼 때.
+    /// The WLAN CPU's state (WCPU_FW_CTRL) and where it is running (PC), to see whether the
+    /// firmware runs.
     pub fn cpu_state(&self) -> io::Result<(u32, u32)> {
         Ok((self.r32(R_BE_WCPU_FW_CTRL)?, self.r32(R_BE_WLCPU_PORT_PC)?))
     }
 
-    /// 펌웨어 하나를 보냅니다 (rtw89_fw_download_suit).
+    /// Sends one firmware (rtw89_fw_download_suit).
     fn download_suit(&mut self, fw: &[u8], normal: bool, done_bit: u32, what: &str) -> io::Result<()> {
         let img = fw::parse(fw, self.secure.as_ref())?;
         if self.secure.is_some() {
@@ -612,7 +626,7 @@ impl Rtl8922a {
         }
         self.poll(R_BE_WCPU_FW_CTRL, 1000, "H2C path ready", |v| v & B_BE_H2C_PATH_RDY != 0)?;
 
-        // 머리말 (H2C, 머리말 있음)
+        // The header (H2C, with a header)
         let len = img.header.len();
         let mut pkt = Vec::with_capacity(H2C_HEADER_LEN + len);
         let hdr0 = H2C_CAT_MAC | (H2C_CL_MAC_FWDL << 2) | (H2C_FUNC_MAC_FWHDR_DL << 8) | ((self.h2c_seq.load(Ordering::Relaxed) as u32) << 24);
@@ -625,7 +639,7 @@ impl Rtl8922a {
         self.w32(R_AX_HALT_H2C_CTRL, 0)?;
         self.w32(R_AX_HALT_C2H_CTRL, 0)?;
 
-        // 구간들 (조각마다 머리말 없이)
+        // The sections (in pieces, without a header)
         for s in &img.sections {
             let mut left = s.data;
             let single = s.data.len() <= img.part_size;
@@ -646,8 +660,8 @@ impl Rtl8922a {
         self.fw_check_ready(Some(done_bit), what)
     }
 
-    /// 펌웨어를 내려받고 돌릴 때까지 (rtw89_mac_partial_init(include_bb) + rtw89_fw_download).
-    /// 먼저 [power_on]이 필요합니다. 펌웨어 버전을 돌려줍니다.
+    /// Downloads the firmware and waits until it runs (rtw89_mac_partial_init(include_bb) +
+    /// rtw89_fw_download). Needs [Rtl8922a::power_on] first. Returns the firmware's version.
     pub fn download_firmware(&mut self, file: &[u8]) -> io::Result<[u8; 4]> {
         let normal = fw::suit(file, fw::TYPE_NORMAL, self.cv)?;
         let bbmcu = fw::bbmcu(file, self.cv)?;
@@ -665,8 +679,9 @@ impl Rtl8922a {
         for (a, d) in BB_MCU0_INIT {
             self.w32(a + BBMCU_ADDR_OFFSET, d)?;
         }
-        // rtw8922a_bb_preinit(PHY 1): rtw89는 BE 칩을 dbcc_en으로 켜서 BB1도 깨웁니다. 깨우지 않으면
-        // 경로 B로는 아무것도 받지 못합니다. BB MCU1의 CR은 0x20000 위에 있습니다 (rtw89_bbmcu_write32).
+        // rtw8922a_bb_preinit(PHY 1): rtw89 brings BE chips up with dbcc_en, which wakes BB1 too.
+        // Without that, nothing is received on path B. BB MCU1's CRs are from 0x20000 up
+        // (rtw89_bbmcu_write32).
         self.w32_mask(R_BE_DMAC_SYS_CR32B, B_BE_DMAC_BB_PHY1_MASK, 0x7ff9)?;
         self.w32_mask(R_BE_FEN_RST_ENABLE, B_BE_FEN_BB1_IP_RSTN, 0)?;
         self.w32_mask(R_BE_FEN_RST_ENABLE, B_BE_FEN_BB1PLAT_RSTB, 0)?;
@@ -677,7 +692,7 @@ impl Rtl8922a {
         for (a, d) in BB_MCU0_INIT {
             self.w32(a + 0x20000 + BBMCU_ADDR_OFFSET, d)?;
         }
-        // rtw89_mac_dmac_pre_init: HCI, DMA 방식, 내려받기용 메모리 할당, H2C 흐름 제어.
+        // rtw89_mac_dmac_pre_init: HCI, the DMA mode, memory for the download, H2C flow control.
         self.set32(R_BE_HCI_FUNC_EN, B_BE_HCI_TXDMA_EN | B_BE_HCI_RXDMA_EN)?;
         let mut v = put(self.r32(R_BE_HAXI_INIT_CFG1)?, B_BE_DMA_MODE_MASK, S_BE_DMA_MOD_USB);
         v = (v & !B_BE_STOP_AXI_MST) | B_BE_TXDMA_EN | B_BE_RXDMA_EN;
@@ -685,7 +700,8 @@ impl Rtl8922a {
         self.clr32(R_BE_HAXI_DMA_STOP1, B_BE_TX_STOP1_MASK)?;
         self.set32(R_BE_DMAC_TABLE_CTRL, B_BE_DMAC_ADDR_MODE)?;
         self.dle_init_dlfw()?;
-        // rtw89_mac_hfc_init(reset, en=false, h2c_en=true): H2C 채널만 (USB 3 SCC의 h2c_prec 32).
+        // rtw89_mac_hfc_init(reset, en=false, h2c_en=true): the H2C channel only (h2c_prec 32 for
+        // USB 3 SCC).
         self.clr32(R_BE_HCI_FC_CTRL, B_BE_HCI_FC_EN | B_BE_HCI_FC_CH12_EN)?;
         self.w32(R_BE_CH_PAGE_CTRL, put(0, B_BE_PREC_PAGE_CH12_V1_MASK, 32))?;
         let fc = self.r32(R_BE_HCI_FC_CTRL)?;
@@ -757,23 +773,24 @@ impl Rtl8922a {
         self.fw_check_ready(None, "firmware start")
     }
 
-    /// 내려받기 동안의 WDE/PLE 메모리 할당 (rtw89_mac_dle_init(DLFW, SCC); 8922A USB 3의 표).
+    /// WDE/PLE memory during the download (rtw89_mac_dle_init(DLFW, SCC), with the 8922A's USB 3
+    /// table).
     fn dle_init_dlfw(&self) -> io::Result<()> {
         self.clr32(R_BE_DMAC_FUNC_EN, B_BE_DLE_WDE_EN | B_BE_DLE_PLE_EN)?;
         self.set32(R_BE_DMAC_CLK_EN, B_BE_DLE_WDE_CLK_EN | B_BE_DLE_PLE_CLK_EN)?;
-        // wde_size3_v1 = {64바이트 쪽, 연결 0, 미연결 3328, 시작 0}
+        // wde_size3_v1 = {64-byte pages, linked 0, unlinked 3328, start 0}
         let mut v = self.r32(R_BE_WDE_PKTBUF_CFG)?;
         v = put(v, B_BE_WDE_PAGE_SEL_MASK, S_AX_WDE_PAGE_SEL_64);
         v = put(v, B_BE_WDE_START_BOUND_MASK, 0);
         v = put(v, B_BE_WDE_FREE_PAGE_NUM_MASK, 0);
         self.w32(R_BE_WDE_PKTBUF_CFG, v)?;
-        // ple_size3_v1 = {128바이트 쪽, 연결 2928, 미연결 0, 시작 212992}
+        // ple_size3_v1 = {128-byte pages, linked 2928, unlinked 0, start 212992}
         let mut v = self.r32(R_BE_PLE_PKTBUF_CFG)?;
         v = put(v, B_BE_PLE_PAGE_SEL_MASK, S_AX_PLE_PAGE_SEL_128);
         v = put(v, B_BE_PLE_START_BOUND_MASK, 212_992 / DLE_BOUND_UNIT);
         v = put(v, B_BE_PLE_FREE_PAGE_NUM_MASK, 2928);
         self.w32(R_BE_PLE_PKTBUF_CFG, v)?;
-        // wde_qt4(최소=최대=0), WCPU 최소는 SCC의 wde_qt4_v1.wcpu = 6.
+        // wde_qt4 (minimum = maximum = 0); WCPU's minimum is SCC's wde_qt4_v1.wcpu = 6.
         let wde: [(u32, u32); 5] = [(0, 0), (6, 6), (0, 0), (0, 0), (0, 0)];
         for (i, (min, max)) in wde.into_iter().enumerate() {
             let r = R_BE_WDE_QTA0_CFG + 4 * i as u32;
@@ -794,7 +811,7 @@ impl Rtl8922a {
 }
 
 impl Rtl8922a {
-    /// 전원 끄기 (rtw8922a_pwr_off_func의 USB 경로): 아날로그와 RF 전원, BB 리셋, 그리고 MAC.
+    /// Powers off (rtw8922a_pwr_off_func's USB path): analog and RF power, BB reset, then the MAC.
     pub(crate) fn pwr_off(&self) -> io::Result<()> {
         for (offset, val, mask) in [
             (XTAL_SI_ANAPAR_WL, 0x10, 0x10),

@@ -1,27 +1,29 @@
-//! 보내기: 우리 주소로 오는 프레임에 하드웨어가 ACK/Block Ack을 보내게 하는 역할 설정
-//! (rtw89_mac_vif_init: 포트, MACID 풀기, 역할, 접속 정보, 주소 CAM, 기본 CMAC/DMAC 표)과
-//! 송신 서술자 v2 (rtw89_core_fill_txdesc_v2, rtw89_usb_ops_tx_write). AWDL은 BSSID가 정해진
-//! 애드혹 망과 비슷해서 rtw89의 애드혹 역할(NL80211_IFTYPE_ADHOC)을 씁니다.
+//! Sending: the role that has the hardware send ACKs and Block Acks for frames to our address
+//! (rtw89_mac_vif_init: port, MACID release, role, join info, address CAM, default CMAC and DMAC
+//! tables), and the transmit descriptor v2 (rtw89_core_fill_txdesc_v2, rtw89_usb_ops_tx_write).
+//! AWDL is much like an ad hoc network with a fixed BSSID, so this uses rtw89's ad hoc role
+//! (NL80211_IFTYPE_ADHOC).
 use std::io;
 
 use super::generated::regs::*;
 use super::{Rtl8922a, put};
 
-/// 송신 서술자: 본문 (rtw89_txwd_body_v2) + 정보 (rtw89_txwd_info_v2).
+/// The transmit descriptor: body (rtw89_txwd_body_v2) + info (rtw89_txwd_info_v2).
 pub const TX_DESC_SIZE: usize = 64;
 const WD_BODY_SIZE: usize = 32;
-/// 벌크 OUT 순서에서 DMA 채널의 자리 (rtw8922a_usb_info.bulkout_id).
+/// The DMA channels' places among the bulk OUTs (rtw8922a_usb_info.bulkout_id).
 const BULKOUT_ACH0: usize = 3;
 const BULKOUT_B0MG: usize = 0;
-/// DMA 채널 (rtw89_txch)과 큐 (rtw89_tx_qsel). USB는 rtw89_core_get_ch_dma_v2: BE/VO는 ACH0.
+/// DMA channels (rtw89_txch) and queues (rtw89_tx_qsel). USB has rtw89_core_get_ch_dma_v2: BE and
+/// VO go to ACH0.
 const TXCH_ACH0: u32 = 0;
 const TXCH_B0MG: u32 = 8;
 const QSEL_BE_0: u32 = 0x00;
 const QSEL_VO_0: u32 = 0x03;
 const QSEL_B0_MGMT: u32 = 0x12;
-/// 우리 역할의 MACID와 포트.
+/// Our role's MACID and port.
 const MACID_SELF: u32 = 0;
-/// rtw89 열거형 값.
+/// rtw89's enum values.
 const NET_TYPE_AD_HOC: u32 = 1;
 const WIFI_ROLE_ADHOC: u32 = 4;
 const SELF_ROLE_CLIENT: u32 = 0;
@@ -30,11 +32,12 @@ const FW_AX_STA: u32 = 1;
 const ADDR_CAM_SEC_NORMAL: u32 = 2;
 const H2C_FUNC_MAC_MACID_PAUSE_SLEEP: u32 = 0x28;
 const H2C_FUNC_USR_EDCA: u32 = 0xf;
-/// Block Ack CAM (fw.h): 묶음과 기능, 칩의 동적 항목 수 (rtw8922a의 bacam_num 24, 그중 동적 8).
+/// The Block Ack CAM (fw.h): class and function, and how many dynamic entries the chip has
+/// (rtw8922a's bacam_num is 24, of which 8 are dynamic).
 const H2C_CL_BA_CAM: u32 = 0xc;
 const H2C_FUNC_MAC_BA_CAM_V1: u32 = 0x1;
 const BACAM_DYNAMIC_NUM: u8 = 8;
-/// 정적 Block Ack CAM 항목 수.
+/// How many static Block Ack CAM entries there are.
 pub const BACAM_STATIC_NUM: u8 = 16;
 /// ac_to_fw_idx[IEEE80211_AC_VO]
 const FW_AC_VO: u32 = 3;
@@ -42,21 +45,21 @@ const FW_AC_VO: u32 = 3;
 const EMLSR_PADDING_256US: u32 = 4;
 const EMLSR_TRANSITION_256US: u32 = 5;
 
-/// 보내는 속도 (rtw89 하드웨어 속도 부호 v1: 10..8 방식, 7..5 NSS-1, 4..0 MCS).
+/// A rate to send at (rtw89's hardware rate code v1: mode in 10..8, NSS-1 in 7..5, MCS in 4..0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HwRate {
     pub code: u16,
     /// 0 = 20 MHz, 1 = 40, 2 = 80, 3 = 160.
     pub bw: u8,
-    /// RTW89_GILTF_*: HE는 0 = 4x 3.2 us, 1 = 4x 0.8, 2 = 2x 1.6, 3 = 2x 0.8, 4 = 1x 1.6, 5 = 1x 0.8.
-    /// HT/VHT는 1이면 짧은 GI.
+    /// RTW89_GILTF_*: for HE, 0 = 4x 3.2 us, 1 = 4x 0.8, 2 = 2x 1.6, 3 = 2x 0.8, 4 = 1x 1.6, 5 = 1x
+    /// 0.8. For HT and VHT, 1 is short GI.
     pub gi_ltf: u8,
     pub ldpc: bool,
     pub stbc: bool,
 }
 
 impl HwRate {
-    /// 20 MHz 레거시: 0-3 CCK, 4-11 OFDM 6-54 Mb/s.
+    /// 20 MHz legacy: 0-3 CCK, 4-11 OFDM 6-54 Mb/s.
     pub const fn legacy(idx: u8) -> HwRate {
         HwRate {
             code: idx as u16,
@@ -102,17 +105,17 @@ impl HwRate {
     }
 }
 
-/// USB 전송 하나에 담는 한도 ([Rtl8922a::send_many]).
+/// How much goes into one USB transfer ([Rtl8922a::send_many]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TxAgg {
-    /// 프레임 수 (서술자 칸은 127까지).
+    /// Frames (the descriptor's field goes up to 127).
     pub frames: usize,
-    /// 서술자를 포함한 바이트.
+    /// Bytes, descriptors included.
     pub bytes: usize,
 }
 
 impl TxAgg {
-    /// 전송 하나에 프레임 하나 (rtw89).
+    /// One frame in each transfer (as rtw89).
     pub const OFF: TxAgg = TxAgg {
         frames: 1,
         bytes: usize::MAX,
@@ -126,24 +129,24 @@ impl TxAgg {
     }
 }
 
-/// 내보낼 프레임 (802.11 머리말부터, FCS 없이).
+/// A frame to send (from its 802.11 header on, without the FCS).
 #[derive(Debug, Clone, Copy)]
 pub struct TxFrame<'a> {
     pub data: &'a [u8],
     pub rate: HwRate,
-    /// A-MPDU에 실어도 됩니다 (받는 쪽과 Block Ack 합의가 열려 있음).
+    /// It may go into an A-MPDU (a Block Ack agreement with the receiver is open).
     pub ampdu: bool,
-    /// A-MPDU 하나의 최대 MPDU 수.
+    /// The most MPDUs in one A-MPDU.
     pub ampdu_max: u8,
-    /// A-MPDU 최소 MPDU 간격 (802.11 부호).
+    /// The smallest MPDU spacing in an A-MPDU (802.11 code).
     pub ampdu_density: u8,
-    /// ACK를 기대하지 않습니다.
+    /// No ACK is expected.
     pub no_ack: bool,
-    /// 이 번호(4비트)를 단 송신 보고를 청합니다.
+    /// Asks for a transmit report with this number (4 bits).
     pub report: Option<u8>,
-    /// 최선 노력 대신 음성 큐로.
+    /// Through the voice queue instead of best effort.
     pub voice: bool,
-    /// 하드웨어 재전송 횟수 (없으면 칩 기본값).
+    /// How often the hardware resends it (None: the chip's default).
     pub retry: Option<u8>,
 }
 
@@ -179,11 +182,13 @@ fn addr_hash(a: &[u8; 6]) -> u32 {
 }
 
 impl Rtl8922a {
-    /// 애드혹 역할 하나를 만듭니다 (rtw89_mac_vif_init): 주소 mac으로 온 프레임에 하드웨어가 ACK와
-    /// Block Ack을 보내고, bssid가 같은 프레임을 우리 망으로 봅니다. [Rtl8922a::set_channel] 다음에.
+    /// Makes one ad hoc role (rtw89_mac_vif_init): the hardware sends ACKs and Block Acks for
+    /// frames to the address `mac`, and takes frames with this `bssid` as our network's. After
+    /// [Rtl8922a::set_channel].
     pub fn vif_init(&self, mac: [u8; 6], bssid: [u8; 6]) -> io::Result<()> {
         self.port_init()?;
-        // rtw89_fw_h2c_macid_pause (MACID_PAUSE_SLEEP 형식): MACID 0을 멈춤과 잠듦에서 풀기.
+        // rtw89_fw_h2c_macid_pause (in the MACID_PAUSE_SLEEP format): releases MACID 0 from pause
+        // and sleep.
         let mut w = [0u32; 64];
         w[4] = 1 << MACID_SELF; // n[0].pause_mask_grp[0]
         w[12] = 1 << MACID_SELF; // n[0].sleep_mask_grp[0]
@@ -214,8 +219,8 @@ impl Rtl8922a {
         self.default_dmac_tbl(MACID_SELF as u8)
     }
 
-    /// rtw89_mac_port_update의 포트 0 부분 (애드혹): 망 종류, 비콘 보호, BSSID 맞추기, TSF. 비콘은
-    /// 보내지 않습니다 (AWDL은 액션 프레임으로 알립니다).
+    /// The port 0 part of rtw89_mac_port_update (ad hoc): network type, beacon protection, BSSID
+    /// matching, TSF. No beacons are sent (AWDL announces itself in action frames).
     fn port_init(&self) -> io::Result<()> {
         let p = R_BE_PORT_CFG_P0;
         self.clr32(p, B_AX_PORT_FUNC_EN)?;
@@ -225,7 +230,8 @@ impl Rtl8922a {
         self.set32(p, B_AX_PORT_FUNC_EN)
     }
 
-    /// rtw89_fw_h2c_join_info (BE의 v1 형식). connected = false면 "끊김" 상태로 둡니다.
+    /// rtw89_fw_h2c_join_info (in BE's v1 format). With connected = false, leaves it
+    /// "disconnected".
     fn join_info(&self, connected: bool) -> io::Result<()> {
         let w0 = put(0, RTW89_H2C_JOININFO_W0_MACID, MACID_SELF)
             | put(0, RTW89_H2C_JOININFO_W0_OP, !connected as u32)
@@ -247,33 +253,35 @@ impl Rtl8922a {
         )
     }
 
-    /// rtw89_fw_h2c_cam (ADDR_CAM_V0 형식): 주소 CAM 0에 우리 주소(SMA)와 BSSID(TMA), BSSID CAM 0.
+    /// rtw89_fw_h2c_cam (in the ADDR_CAM_V0 format): our address (SMA) and the BSSID (TMA) into
+    /// address CAM 0, and BSSID CAM 0.
     fn addr_cam(&self, sma: &[u8; 6], bssid: &[u8; 6]) -> io::Result<()> {
         self.addr_cam_entry(0, MACID_SELF as u8, sma, bssid, bssid, true)
     }
 
-    /// 우리에게 보내는 상대 하나를 MACID macid(1부터)로 둡니다 (rtw89가 AP 모드에서 접속한 기기마다
-    /// 하는 것): 주소 CAM의 같은 자리에 그 주소를 보내는 이(TMA)로 적고 DMAC 표를 비웁니다. 이 칩은
-    /// 주소 CAM에 없는 상대의 A-MPDU에는 아무것도 답하지 않습니다. 등록하면 하드웨어가 그 상대의
-    /// A-MPDU에 Block Ack을 보냅니다 (항목은 하드웨어가 스스로 만들고, [Rtl8922a::ba_cam]이 합의대로
-    /// 고정합니다).
+    /// Gives a peer that sends to us the MACID `macid` (from 1 up), as rtw89 in AP mode does for
+    /// every station: writes its address as the sender (TMA) into the same place of the address
+    /// CAM, and clears its DMAC table. This chip answers nothing to the A-MPDUs of a peer that
+    /// isn't in the address CAM. Once it is, the hardware sends Block Acks for them (it makes the
+    /// entry by itself, and [Rtl8922a::ba_cam] fixes it to the agreement).
     ///
-    /// 상대의 CMAC 표는 주소 CAM보다 먼저 기본값으로 씁니다 ([Rtl8922a::peer_cmac_tbl]). 상대에게는
-    /// MACID 0으로 보냅니다: MACID 0으로 보낸 A-MPDU에도 하드웨어는 상대의 Block Ack을 바르게
-    /// 짝짓습니다.
+    /// The peer's CMAC table gets its defaults before the address CAM is written
+    /// ([Rtl8922a::peer_cmac_tbl]). We send to peers as MACID 0: for an A-MPDU sent as MACID 0, the
+    /// hardware also matches the peer's Block Ack correctly.
     pub fn add_peer(&self, macid: u8, peer: &[u8; 6], ours: &[u8; 6], bssid: &[u8; 6]) -> io::Result<()> {
         self.peer_cmac_tbl(macid)?;
         self.addr_cam_entry(macid, macid, ours, peer, bssid, true)?;
         self.default_dmac_tbl(macid)
     }
 
-    /// [Rtl8922a::add_peer]로 둔 상대를 지웁니다.
+    /// Removes a peer that [Rtl8922a::add_peer] put there.
     pub fn remove_peer(&self, macid: u8, peer: &[u8; 6], ours: &[u8; 6], bssid: &[u8; 6]) -> io::Result<()> {
         self.addr_cam_entry(macid, macid, ours, peer, bssid, false)
     }
 
-    /// rtw89_fw_h2c_ba_cam_v1: MACID macid의 TID tid에 대한 받는 쪽 Block Ack 합의 (ssn에서 시작,
-    /// 창 buf_size). entry는 정적 항목 번호 (0..[BACAM_STATIC_NUM]). valid = false면 지웁니다.
+    /// rtw89_fw_h2c_ba_cam_v1: the agreement to receive TID `tid` from MACID `macid` with Block
+    /// Acks (from `ssn` on, with a window of `buf_size`). `entry` is the static entry's number
+    /// (0..[BACAM_STATIC_NUM]). With valid = false, removes it.
     pub fn ba_cam(&self, entry: u8, macid: u8, tid: u8, ssn: u16, buf_size: u16, valid: bool) -> io::Result<()> {
         let bmap_size = match buf_size {
             513.. => 10,
@@ -287,7 +295,7 @@ impl Rtl8922a {
             | put(0, 0xff00, macid as u32)
             | put(0, 0xf_0000, bmap_size)
             | put(0, 0xfff0_0000, ssn as u32);
-        // 정적 항목은 동적 항목 다음, 대역 0.
+        // Static entries come after the dynamic ones; band 0.
         let w1 = put(0, 0xff00_0000, (entry + BACAM_DYNAMIC_NUM) as u32) | 1 << 8; // STD_ENTRY_EN
         self.h2c(H2C_CAT_MAC, H2C_CL_BA_CAM, H2C_FUNC_MAC_BA_CAM_V1, false, true, &le_bytes(&[w0, w1]))
     }
@@ -321,22 +329,25 @@ impl Rtl8922a {
         )
     }
 
-    /// rtw89_fw_h2c_default_cmac_tbl_g7: MACID의 송신 기본값 (기본 속도 OFDM 6, RTS 24 Mb/s 등).
+    /// rtw89_fw_h2c_default_cmac_tbl_g7: a MACID's transmit defaults (base rate OFDM 6, RTS at 24
+    /// Mb/s and so on).
     fn default_cmac_tbl(&self, macid: u8) -> io::Result<()> {
         self.cmac_tbl(macid, false)
     }
 
-    /// 상대 MACID의 CMAC 표를 기본값으로 씁니다. 이 표는 칩의 SRAM이라 쓰지 않으면 올릴 때마다
-    /// 무작위 값이 남습니다. 그중 W8의 ALL_ACK_SUPPORT가 1로 남으면, 칩은 그 상대의 A-MPDU를 모두
-    /// 받았을 때 HE의 Multi-STA Block Ack(All Ack)으로 답합니다. VHT로 보내는 iPhone은 이것을
-    /// Block Ack으로 보지 않아 같은 데이터를 계속 다시 보냅니다 (받기의 긴 '대기 중'과 느린 속도가
-    /// 올릴 때마다 반반으로 나타난 원인). 펌웨어가 주소 CAM을 쓸 때 채우는 W5의 ADDR_CAM_INDEX는
-    /// 건드리지 않습니다: 0으로 덮으면 칩이 그 상대에게 ACK도 Block Ack도 보내지 않습니다.
+    /// Writes the defaults into the CMAC table of a peer's MACID. The table is in the chip's SRAM,
+    /// so without this it has random values after each bring-up. If ALL_ACK_SUPPORT in W8 is 1
+    /// there, the chip answers an A-MPDU it received whole with HE's Multi-STA Block Ack (All Ack).
+    /// An iPhone that sends with VHT doesn't take that for a Block Ack, and goes on resending the
+    /// same data (the cause of the long "waiting" and low speed when receiving, which came and went
+    /// from one bring-up to the next). ADDR_CAM_INDEX in W5, which the firmware fills in when it
+    /// writes the address CAM, is left alone: with 0 there, the chip sends that peer neither ACKs
+    /// nor Block Acks.
     fn peer_cmac_tbl(&self, macid: u8) -> io::Result<()> {
         self.cmac_tbl(macid, true)
     }
 
-    /// 기본값 CMAC 표를 씁니다. keep_addr_cam_idx면 W5의 ADDR_CAM_INDEX는 그대로 둡니다.
+    /// Writes the default CMAC table. With keep_addr_cam_idx, leaves ADDR_CAM_INDEX in W5 as it is.
     fn cmac_tbl(&self, macid: u8, keep_addr_cam_idx: bool) -> io::Result<()> {
         let mut w = [0u32; 33];
         w[0] = put(0, CCTLINFO_G7_C0_MACID, macid as u32) | CCTLINFO_G7_C0_OP;
@@ -381,7 +392,7 @@ impl Rtl8922a {
         self.h2c(H2C_CAT_MAC, H2C_CL_MAC_FR_EXCHG, H2C_FUNC_MAC_CCTLINFO_UD_G7, false, true, &le_bytes(&w))
     }
 
-    /// rtw89_fw_h2c_default_dmac_tbl_v2: MACID의 DMAC 표를 모두 0으로.
+    /// rtw89_fw_h2c_default_dmac_tbl_v2: sets a MACID's DMAC table to 0.
     fn default_dmac_tbl(&self, macid: u8) -> io::Result<()> {
         let mut w = [0u32; 33];
         w[0] = put(0, DCTLINFO_V2_C0_MACID, macid as u32) | DCTLINFO_V2_C0_OP;
@@ -404,7 +415,7 @@ impl Rtl8922a {
         self.h2c(H2C_CAT_MAC, H2C_CL_MAC_FR_EXCHG, H2C_FUNC_MAC_DCTLINFO_UD_V2, false, false, &le_bytes(&w))
     }
 
-    /// 서술자 하나 (rtw89_core_fill_txdesc_v2와 rtw89_core_tx_update_mgmt_info/_data_info).
+    /// One descriptor (rtw89_core_fill_txdesc_v2 and rtw89_core_tx_update_mgmt_info/_data_info).
     pub fn fill_desc(&self, d: &mut [u8], f: &TxFrame) {
         let fc0 = f.data[0];
         let data = fc0 & 0x0c == 0x08;
@@ -414,7 +425,7 @@ impl Rtl8922a {
         } else {
             0
         };
-        // QoS 데이터의 TID (머리말 24바이트 다음, 주소 4가 없으면).
+        // The TID of QoS data (after the 24-byte header, if there is no address 4).
         let tid = if data && fc0 & 0x80 != 0 && f.data.len() >= 26 {
             f.data[24] & 7
         } else {
@@ -427,7 +438,7 @@ impl Rtl8922a {
         } else {
             (TXCH_ACH0, QSEL_BE_0)
         };
-        // rtw89_core_get_tid_indicate: 같은 접근 범주의 두 번째 TID.
+        // rtw89_core_get_tid_indicate: the second TID of the same access category.
         let tid_ind = matches!(tid, 3 | 4 | 5 | 7) as u32;
         let r = &f.rate;
         let mut w = [0u32; 16];
@@ -443,7 +454,7 @@ impl Rtl8922a {
             | put(0, BE_TXD_BODY7_DATA_BW, r.bw as u32)
             | put(0, BE_TXD_BODY7_GI_LTF, r.gi_ltf as u32)
             | put(0, BE_TXD_BODY7_DATARATE, r.code as u32);
-        // 정보 0..7
+        // Info 0..7
         w[8] = BE_TXD_INFO0_DISDATAFB
             | if r.stbc { BE_TXD_INFO0_DATA_STBC } else { 0 }
             | if r.ldpc { BE_TXD_INFO0_DATA_LDPC } else { 0 }
@@ -462,18 +473,18 @@ impl Rtl8922a {
         put_le(d, &w);
     }
 
-    /// 프레임 하나를 보냅니다 (USB 전송 하나에 하나, rtw89_usb_ops_tx_write). 전송이 끝나기를
-    /// 기다리지 않습니다 ([Usb::bulk_write_queued]).
+    /// Sends one frame (one in each USB transfer, as rtw89_usb_ops_tx_write). Doesn't wait for the
+    /// transfer to end ([Usb::bulk_write_queued]).
     pub fn send(&self, f: &TxFrame) -> io::Result<()> {
         self.send_many(std::slice::from_ref(f), &TxAgg::OFF).map(drop)
     }
 
-    /// 프레임들을 보내며, 같은 벌크 파이프로 가는 이웃 프레임은 USB 전송 하나에 담습니다. 칩은
-    /// USB 전송마다 고정된 처리 시간(약 57 us)이 들어, 프레임마다 전송 하나면 초당 약 17,600
-    /// 프레임(24 MB/s)이 송신의 한계였습니다. 비동기 전송을 16개까지 걸어 두어도 같았습니다.
-    /// Realtek 공식 Windows 드라이버처럼 서술자+프레임을 8바이트 경계에 이어 붙이고 첫 서술자에
-    /// 담은 수를 적습니다 (BE_TXD_BODY1_DMA_TXAGG_NUM). 짧은 프레임은 건너뜁니다. 나간 수를
-    /// 돌려줍니다.
+    /// Sends frames, putting neighbours for the same bulk pipe into one USB transfer. The chip
+    /// takes a fixed time for each USB transfer (about 57 us), so with a transfer for each frame,
+    /// about 17,600 frames a second (24 MB/s) was the limit for sending, even with 16 transfers in
+    /// flight. As Realtek's own driver does, appends descriptor + frame at 8-byte boundaries and
+    /// writes how many there are into the first descriptor (BE_TXD_BODY1_DMA_TXAGG_NUM). Skips
+    /// frames that are too short. Returns how many went out.
     pub fn send_many(&self, frames: &[TxFrame], agg: &TxAgg) -> io::Result<usize> {
         let mut sent = 0;
         let mut buf: Vec<u8> = Vec::new();
@@ -499,7 +510,7 @@ impl Rtl8922a {
         Ok(sent)
     }
 
-    /// 모은 n개를 USB 전송 하나로 내보냅니다.
+    /// Sends the `n` gathered frames as one USB transfer.
     fn flush_agg(&self, ep: u8, buf: &mut Vec<u8>, n: usize) -> io::Result<usize> {
         if n > 1 {
             let w1 = u32::from_le_bytes(buf[4..8].try_into().unwrap());
@@ -510,8 +521,8 @@ impl Rtl8922a {
         Ok(n)
     }
 
-    /// 음성 큐의 채널 접근 (rtw89_fw_h2c_set_edca): 매체가 aifs_us만큼 비면 2^ecw_min - 1 슬롯의
-    /// 백오프 창, 실패하면 2^ecw_max - 1까지.
+    /// The voice queue's channel access (rtw89_fw_h2c_set_edca): once the medium has been idle for
+    /// aifs_us, a backoff window of 2^ecw_min - 1 slots, up to 2^ecw_max - 1 after failures.
     pub fn set_edca_vo(&self, aifs_us: u8, ecw_min: u8, ecw_max: u8) -> io::Result<()> {
         let w0 = FW_AC_VO << 5;
         let w1 = put(0, FW_EDCA_PARAM_CWMAX_MSK, ecw_max as u32)
@@ -520,8 +531,8 @@ impl Rtl8922a {
         self.h2c(H2C_CAT_MAC, H2C_CL_MAC_FW_OFLD, H2C_FUNC_USR_EDCA, false, true, &le_bytes(&[w0, w1, 0]))
     }
 
-    /// 칩을 놓습니다: 수신을 멈추고 전원을 아날로그까지 모두 끕니다 (다음 [Rtl8922a::start]는 꺼진
-    /// 칩에서 시작합니다).
+    /// Lets go of the chip: stops receiving and powers everything off, the analog part included
+    /// (the next [Rtl8922a::start] starts from a chip that is off).
     pub fn power_off(&self) {
         self.usb.abort_in();
         if let Err(e) = self.pwr_off() {

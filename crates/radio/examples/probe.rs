@@ -1,6 +1,6 @@
-//! 어댑터를 올리고 잠시 듣는 것을 셉니다.
+//! Brings an adapter up and counts what it hears for a while.
 //! cargo run -p wirdrop-radio --example probe -- [seconds] [mac] [channel] [bw]
-//! 꽂혀 있으면 RTL8912AU를, 아니면 T3U Nano를 씁니다.
+//! Uses an RTL8912AU if one is plugged in, else the T3U Nano.
 use std::time::{Duration, Instant};
 
 use wirdrop_radio::radio::{AWDL_BSSID, mac_str};

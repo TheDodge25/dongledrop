@@ -1,63 +1,67 @@
-//! usbfwd: USB 어댑터(wirdrop-radio가 WinUSB로 사용자 모드에서 구동)와 이 PC의 wirdrop 라이브러리
-//! 사이에서 AWDL 프레임을 루프백 UDP로 나릅니다.
+//! usbfwd: carries AWDL frames between a USB adapter (driven from user mode by wirdrop-radio) and
+//! the wirdrop engine on the same device, over loopback UDP.
 //!
-//!     무선 -> 호스트: [u8 1][i8 rssi, 모르면 -128][u16 le 길이] + 802.11 프레임 (FCS 없음)
-//!     호스트 -> 무선: [u8 1][u8 속도: 500 kb/s 단위, 또는 0x80|MCS][u8 플래그: bit0 ACK 없음][u8 0] + 프레임
+//!     radio -> host: [u8 1][i8 rssi, -128 if unknown][u16 le length] + 802.11 frame (no FCS)
+//!     host -> radio: [u8 1][u8 rate: in 500 kb/s, or 0x80|MCS][u8 flags: bit0 no ACK][u8 0] + frame
 //!
-//! 무선 -> 호스트 데이터그램 하나에는 USB 전송 하나에서 나온 프레임들이 위 모양으로 잇달아 듭니다.
-//! 호스트 -> 무선도 [u8 2][속도][플래그][u8 0][u16 le 길이] + 프레임을 잇달아 담을 수 있습니다. 프레임마다
-//! 데이터그램 하나면 받기 1.26 GB에 시스템 호출만 양쪽 합쳐 수십만 번입니다.
+//! One radio -> host datagram holds the frames of one USB transfer, one after the other in that
+//! form. Host -> radio may also hold several, each as [u8 2][rate][flags][u8 0][u16 le length] +
+//! frame. With one datagram per frame, receiving 1.26 GB took hundreds of thousands of system calls
+//! on the two sides.
 //!
-//! --mac으로 오는 프레임에는 어댑터의 하드웨어 ACK/Block Ack 응답기가 답하므로 iPhone은 확인받는
-//! A-MPDU를 연달아 보낼 수 있습니다.
+//! The adapter's hardware answers frames to --mac with ACKs and Block Acks, so an iPhone can send
+//! acknowledged A-MPDUs back to back.
 //!
 //!     usbfwd --mac aa:bb:cc:dd:ee:ff [--port 7770] [--peer 127.0.0.1:7771] [--channel 149]
 //!            [--bw 20|40|80] [--stop-file PATH]
 //!
-//! 환경 변수:
+//! Environment variables:
 //!
-//!     USBFWD_VID / USBFWD_PID       어댑터 (기본: 꽂혀 있는 것, RTL8912AU 0bda:8912가 먼저, 아니면
-//!                                   2357:012e TP-Link Archer T3U Nano)
-//!     USBFWD_COUNTRY=KR             RTL8912AU 송신 출력 한도의 나라 (ISO 3166 두 글자)
-//!     USBFWD_RETRY_LIMIT            유니캐스트 프레임의 하드웨어 재전송 횟수 (기본 32)
-//!     USBFWD_FAST_HOPS=0            RTL8822B: 전에 있던 다른 80 MHz로는 다른 레지스터만 써서 옮기기를
-//!                                   끔 (기본 켬; 끄면 옮길 때마다 채널 전환과 IQK, 약 90 ms)
-//!     USBFWD_TX_POWER               모든 속도에 쓰는 고정 TXAGC 지수
-//!     USBFWD_DATA_VHT=nss/mcs[/sgi[/ldpc]]  채널 전체 폭을 쓰는 이 VHT 속도로 유니캐스트 데이터
-//!     USBFWD_FAR_VHT=...            USBFWD_FAR_RSSI보다 약하게 들리는 상대에게 쓰는 속도
-//!                                   (rtw88의 0-100 척도, 기본 50: -50 dBm); 기본 2/5
-//!                                   (더 약한 상대는 더 느린 속도: WEAKER 참고)
-//!     USBFWD_ACK_VHT=...            순수 TCP ACK의 속도 (기본: 데이터 속도)
-//!     USBFWD_DATA_HE=nss/mcs        RTL8912AU: 신호가 센 상대에게 유니캐스트 데이터를 이 HE(Wi-Fi 6)
-//!                                   속도로 (MCS 0-11, 0.8 us 보호 구간, LDPC; 기본 2/11, 0 = 끔).
-//!                                   약한 상대와 순수 TCP ACK는 위 VHT 속도 그대로
-//!     USBFWD_TX_BA=1                owly의 Block Ack 합의를 따라 상대에게 A-MPDU로 보냄
-//!     USBFWD_AMPDU=tid/max[/density] A-MPDU 하나에 최대 이만큼의 MPDU (기본 16),
-//!                                   802.11 밀도 코드 간격 (기본 6, 8 us)
-//!     USBFWD_TX_AGG=frames[/kb]     RTL8912AU: USB 전송 하나에 담는 프레임 수와 KB (기본 16/20,
-//!                                   1 = 프레임마다 전송 하나)
-//!     USBFWD_BFEE=1                 보내는 상대의 채널 측정에 답함 (SU 빔포밍 수신)
+//!     USBFWD_VID / USBFWD_PID       the adapter (default: the one plugged in, an RTL8912AU 0bda:8912
+//!                                   first, else 2357:012e, TP-Link Archer T3U Nano)
+//!     USBFWD_COUNTRY=KR             RTL8912AU: the country whose transmit power limits apply (two
+//!                                   letters, ISO 3166)
+//!     USBFWD_RETRY_LIMIT            how often the hardware resends a unicast frame (default 32)
+//!     USBFWD_FAST_HOPS=0            RTL8822B: don't hop to another 80 MHz it was on before by writing
+//!                                   only the registers that differ (default on; off, every hop is a
+//!                                   channel change with IQK, about 90 ms)
+//!     USBFWD_TX_POWER               one TXAGC index for every rate
+//!     USBFWD_DATA_VHT=nss/mcs[/sgi[/ldpc]]  unicast data at this VHT rate, across the whole channel
+//!     USBFWD_FAR_VHT=...            the rate for a peer heard more weakly than USBFWD_FAR_RSSI (on
+//!                                   rtw88's scale of 0 to 100, default 50: -50 dBm); default 2/5
+//!                                   (still weaker peers get slower rates: see WEAKER)
+//!     USBFWD_ACK_VHT=...            the rate for pure TCP ACKs (default: the data rate)
+//!     USBFWD_DATA_HE=nss/mcs        RTL8912AU: unicast data to peers with a strong signal at this HE
+//!                                   (Wi-Fi 6) rate (MCS 0-11, 0.8 us guard interval, LDPC; default
+//!                                   2/11, 0 = off). Weak peers and pure TCP ACKs keep the VHT rates
+//!     USBFWD_TX_BA=1                send A-MPDUs, under owly's Block Ack agreements
+//!     USBFWD_AMPDU=tid/max[/density] at most this many MPDUs in one A-MPDU (default 16), spaced by
+//!                                   this 802.11 density code (default 6, 8 us)
+//!     USBFWD_TX_AGG=frames[/kb]     RTL8912AU: how many frames and KB go into one USB transfer
+//!                                   (default 16/20, 1 = a transfer for each frame)
+//!     USBFWD_BFEE=1                 answer the channel soundings of a sending peer (SU beamformee)
 //!     USBFWD_REORDER_MS (80), USBFWD_ACK_QUIET_US (200, RTL8912AU 300),
 //!     USBFWD_ACK_HOLD_US (2000, RTL8912AU 1500)
-//!     USBFWD_ACK_EOF_US             RTL8912AU: 상대의 PPDU가 끝나고 이만큼(us) 뒤 잡아 둔 TCP ACK를
-//!                                   내보냄 (기본 60, 0 = 안 봄): PPDU마다 ACK 프레임 하나
-//!     USBFWD_ACK_POLL=0             ACK를 잡아 두는 동안 잠들지 않고 지켜보기를 끔 (기본 켬)
-//!     USBFWD_TX_AMSDU=bytes         RTL8912AU: 호스트가 연달아 보낸 같은 상대의 데이터 프레임을
-//!                                   이 크기까지 A-MSDU 하나로 (기본 7935, 0 = 안 합침)
-//!     USBFWD_IGI                    동적 이득 대신 고정 초기 이득
-//!     USBFWD_EDCCA=1                에너지 감지 문턱이 이득을 따름 (rtw88의 적응 모드); 기본 끔
-//!     USBFWD_PWRTRACK=1             온도에 맞춘 송신 출력 추적 (기본 끔)
-//!     USBFWD_TX_REPORT=N            N번째 유니캐스트 데이터 프레임마다 확인 여부를 펌웨어에 물음
-//!                                   (기본 8; 0 = 안 물음)
-//!     USBFWD_SW_BAR=0               하드웨어가 포기한 프레임에서 상대의 수신 창이 멈춰도 여기서
-//!                                   Block Ack Request를 보내지 않음 (기본 보냄)
-//!     USBFWD_ACK_VO=1               순수 TCP ACK를 음성 큐로: 채널을 고정 34 us만 기다리므로 최선
-//!                                   노력 송신자의 가장 이른 43 us보다 앞서, 답하는 데이터와 동시에
-//!                                   시작하는 일이 없음
-//!     USBFWD_ACK_WAIT               RTL8912AU: ACK를 잡아 두고 PPDU 끝을 기다리는 동안 0 = 지켜봄
-//!                                   (코어 하나의 40%), 1 = 끝날 때까지 잠듦 (기본), n = n us까지
-//!                                   지켜보다가 잠듦
-//!     USBFWD_UP_BATCH=0             USB 전송 하나의 프레임들을 데이터그램 하나로 묶지 않음
+//!     USBFWD_ACK_EOF_US             RTL8912AU: send held TCP ACKs this long (us) after the peer's PPDU
+//!                                   ends (default 60, 0 = don't look): one ACK frame for each PPDU
+//!     USBFWD_ACK_POLL=0             sleep while ACKs are held instead of polling (default: poll)
+//!     USBFWD_TX_AMSDU=bytes         RTL8912AU: join data frames the host sends one after the other to
+//!                                   one peer into an A-MSDU of up to this size (default 7935, 0 = off)
+//!     USBFWD_IGI                    a fixed initial gain instead of the dynamic one
+//!     USBFWD_EDCCA=1                let the energy detection threshold follow the gain (rtw88's
+//!                                   adaptivity mode); default off
+//!     USBFWD_PWRTRACK=1             track the transmit power by temperature (default off)
+//!     USBFWD_TX_REPORT=N            ask the firmware whether every Nth unicast data frame was
+//!                                   acknowledged (default 8; 0 = never)
+//!     USBFWD_SW_BAR=0               don't send Block Ack Requests from here when the peer's receive
+//!                                   window stops at a frame the hardware gave up (default: send them)
+//!     USBFWD_ACK_VO=1               pure TCP ACKs through the voice queue: it waits a fixed 34 us for
+//!                                   the channel, less than the 43 us of the earliest best effort
+//!                                   sender, so it never starts at the same time as the data it answers
+//!     USBFWD_ACK_WAIT               RTL8912AU: while ACKs are held for the end of a PPDU, 0 = poll (40%
+//!                                   of a core), 1 = sleep until it ends (default), n = poll for n us,
+//!                                   then sleep
+//!     USBFWD_UP_BATCH=0             don't join the frames of one USB transfer into one datagram
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
@@ -107,7 +111,7 @@ impl Vht {
         }
     }
 
-    /// 80 MHz, 긴 보호 구간에서의 PHY 속도 (100 kb/s 단위): 속도 비교용.
+    /// The PHY rate at 80 MHz with a long guard interval (in 100 kb/s), to compare rates.
     fn speed(self) -> u32 {
         const ONE_STREAM: [u32; 10] = [293, 585, 878, 1170, 1755, 2340, 2633, 2925, 3510, 3900];
         ONE_STREAM[usize::from(self.mcs.min(9))] * u32::from(self.nss)
@@ -118,11 +122,11 @@ impl Vht {
     }
 }
 
-/// far_rssi보다 약하게 들리는 상대는 문턱 하나 아래마다 한 단계씩 더 느린 속도를 받습니다 (rtw88의
-/// 0-100 척도, 대략 dBm + 100). 하드웨어는 받은 속도 하나로만 재전송하므로 링크가 감당 못 하는
-/// 속도면 프레임을 그대로 잃습니다: -75 dBm의 폰은 2/5로 보낸 우리 TCP SYN을 끝내 받지 못했습니다.
-/// 이 값들은 Apple 기기가 그 신호에서 우리에게 보내는 속도를 따릅니다 (-60 ~ -70 dBm 근처에서 2SS
-/// MCS1-3).
+/// A peer heard more weakly than far_rssi gets a slower rate, one step for each threshold it is
+/// below (rtw88's scale of 0 to 100, about dBm + 100). The hardware resends only at the rate it was
+/// given, so at a rate the link can't carry, frames are simply lost: a phone at -75 dBm never got
+/// our TCP SYN at 2/5. The values follow the rates at which Apple devices send to us at those
+/// signals (2SS MCS1-3 at about -60 to -70 dBm).
 const WEAKER: [(f32, Vht); 3] = [(40.0, Vht::new(2, 3)), (32.0, Vht::new(2, 1)), (26.0, Vht::new(1, 1))];
 
 /// nss/mcs[/sgi[/ldpc]].
@@ -147,7 +151,7 @@ fn now_ns() -> i64 {
     START.get_or_init(Instant::now).elapsed().as_nanos() as i64
 }
 
-/// 무선 -> 호스트 데이터그램 하나에 담는 바이트 (UDP 한도 65507 아래).
+/// Bytes put into one radio -> host datagram (under UDP's limit of 65507).
 const UP_MAX: usize = 60_000;
 
 #[derive(Default)]
@@ -175,7 +179,7 @@ struct Stats {
     ndpa_other: AtomicU64,
     ppdu_frames: AtomicU64,
     ppdu_count: AtomicU64,
-    /// 끝을 안 PPDU (RTL8912AU의 PPDU 상태 보고).
+    /// PPDUs seen to end (the RTL8912AU's PPDU status reports).
     ppdu_ends: AtomicU64,
     rpt_ampdu_ok: AtomicU64,
     rpt_ampdu_fail: AtomicU64,
@@ -185,19 +189,21 @@ struct Stats {
     ba_rx: AtomicU64,
     ba_rx_holes: AtomicU64,
     bar_sent: AtomicU64,
-    /// 그 가운데 상대의 창이 우리 다음 순서 번호보다 2048 이상 뒤처져 두 단계로 옮긴 것.
+    /// Of those, the ones that moved in two steps, as the peer's window was 2048 or more behind our
+    /// next sequence number.
     bar_far: AtomicU64,
-    /// 오래 멈췄던 상대 수신 창이 움직였다고 적은 횟수.
+    /// How often it was logged that a peer's receive window moved after a long stop.
     ba_moved_logged: AtomicU64,
-    /// 창 시작이 64보다 크게 뛰거나 뒤로 간 Block Ack을 적은 횟수.
+    /// How often a Block Ack was logged whose window start jumped by more than 64, or back.
     ba_jump_logged: AtomicU64,
-    /// TID 0이 아닌 Block Ack (우리 데이터는 TID 0뿐이므로 창으로 보지 않음).
+    /// Block Acks for a TID other than 0 (not taken as a window, as our data is all TID 0).
     ba_rx_other_tid: AtomicU64,
-    /// 호스트의 데이터 프레임을 합쳐 만든 A-MSDU와 그 안의 MSDU 수.
+    /// A-MSDUs made by joining the host's data frames, and the MSDUs in them.
     tx_amsdu: AtomicU64,
     tx_amsdu_msdus: AtomicU64,
     rx_to_us_bytes: AtomicU64,
-    /// 호스트가 청한 주 채널 이동 ([Radio::set_primary]): 횟수, 걸린 시간(합과 최대, µs), 실패.
+    /// Primary channel moves the host asked for ([Radio::set_primary]): how many, how long they
+    /// took (total and longest, µs), and failures.
     moves: AtomicU64,
     move_us: AtomicU64,
     move_max_us: AtomicU64,
@@ -208,27 +214,27 @@ struct Stats {
     hops: AtomicU64,
     hop_us: AtomicU64,
     hop_max_us: AtomicU64,
-    /// 처음 채널이 아닌 주 채널에 있을 때 우리에게 온 데이터 프레임.
+    /// Data frames to us that came while we were on a primary channel other than the first.
     rx_to_us_moved: AtomicU64,
 }
 
-/// 상대가 우리에게 보낸 Block Ack이 알려 주는 그 수신 창.
+/// A peer's receive window, as the Block Acks it sent us show it.
 #[derive(Clone, Copy)]
 struct BaView {
     ssn: u16,
     bitmap: u64,
-    /// 창 시작이 마지막으로 움직인 때.
+    /// When the window's start last moved.
     moved: Instant,
-    /// 마지막 Block Ack이 온 때.
+    /// When the last Block Ack came.
     last: Instant,
-    /// 이 창 시작에 대해 마지막으로 Block Ack Request를 보낸 때.
+    /// When a Block Ack Request was last sent for this window start.
     bar_at: Option<Instant>,
 }
 
-/// 상대 하나에 대한 Block Ack (USBFWD_TX_BA): owly가 Apple 상대마다 TID 0 합의를 청하고, 여기서
-/// 받기로 보이는 상대의 ADDBA 응답이 그것을 엽니다. QoS 데이터는 무선으로 가면서 여기서 받는 쪽마다
-/// 번호를 매기므로, 간격 조절기가 합쳐 없앤 ACK가 상대의 재정렬 창에 구멍을 남기지 않고, 우리 ADDBA
-/// 요청은 세션이 시작하는 번호를 싣습니다.
+/// Block Ack for one peer (USBFWD_TX_BA): owly asks every Apple peer for an agreement on TID 0, and
+/// the peer's ADDBA response seen here opens it. QoS data gets its sequence numbers here, per
+/// receiver, on its way to the radio, so ACKs that the pacer merged away leave no holes in the
+/// peer's reordering window, and our ADDBA request carries the number the session starts at.
 #[derive(Clone, Copy, Default)]
 struct BaPeer {
     mac: [u8; 6],
@@ -237,7 +243,7 @@ struct BaPeer {
     amsdu: bool,
     window: u16,
     next_sn: u16,
-    /// A-MPDU 안에 마지막으로 보낸 순서 번호와 그때.
+    /// The last sequence number sent inside an A-MPDU, and when.
     last_agg_sn: u16,
     last_agg_at: Option<Instant>,
 }
@@ -251,7 +257,8 @@ impl BaTable {
             return &mut self.0[i];
         }
         let i = self.0.iter().position(|p| !p.used).unwrap_or(0);
-        // 상대의 순서 번호가 0부터 다시 시작합니다: 쓰던 칸을 빼앗았다면 그 상대의 번호도.
+        // The peer's sequence numbers start again from 0: if this slot was taken over from another,
+        // that one's too.
         static NEW_LOGGED: AtomicU64 = AtomicU64::new(0);
         if NEW_LOGGED.fetch_add(1, Relaxed) < 20 {
             log!(
@@ -273,12 +280,13 @@ impl BaTable {
     }
 }
 
-// --- 802.11 수신 재정렬 (Block Ack 세션에서 mac80211의 재정렬 버퍼가 하는 일) ---
-// 어댑터가 iPhone의 A-MPDU에 하드웨어 Block Ack로 답하므로, Block Ack 비트맵에서 빠져 iPhone이 다시
-// 보낸 MPDU는 뒤의 것들보다 늦게 오고, iPhone이 Block Ack을 놓친 MPDU는 두 번 옵니다. 오는 대로
-// 올리면 TCP가 순서가 뒤바뀐 세그먼트와 중복을 보고, iPhone의 빠른 재전송이 창을 줄입니다. 그래서
-// 우리에게 온 유니캐스트 QoS 데이터는 (TA, TID)마다 순서 번호대로 중복을 빼고 내보냅니다. 구멍은
-// 길어야 USBFWD_REORDER_MS 기다리고, Block Ack Request는 창을 옮깁니다.
+// --- 802.11 receive reordering (what mac80211's reorder buffer does in a Block Ack session) ---
+// The adapter answers an iPhone's A-MPDUs with Block Acks in hardware, so an MPDU that the bitmap
+// lacked, and the iPhone resent, comes later than those after it, and one whose Block Ack the
+// iPhone missed comes twice. Passed on as they come, TCP would see segments out of order and twice,
+// and the iPhone's fast retransmits would shrink its window. So unicast QoS data to us goes on in
+// the order of its sequence numbers for each (TA, TID), without duplicates. A hole waits for
+// USBFWD_REORDER_MS at most, and Block Ack Requests move the window.
 const WIN: usize = 64;
 /// Senders (with their TIDs) whose frames we put in order at a time; others' go up as they come.
 const RO_SENDERS: usize = 64;
@@ -294,8 +302,8 @@ struct Reorder {
     last: Instant,
     stored: usize,
     old_run: usize,
-    /// 최근 64~128개 순서 번호 가운데 호스트로 간 것: 창 뒤의 프레임은 우리가 내보냈을 때만 진짜
-    /// 중복입니다 (버림).
+    /// Which of the last 64 to 128 sequence numbers went to the host: a frame behind the window is
+    /// a true duplicate (dropped) only if we passed it on.
     rel: [u64; 2],
     rel_block: i32,
     slot: Vec<Held>,
@@ -340,14 +348,14 @@ struct Relay {
     peer: SocketAddr,
     last_rssi: AtomicI64,
     last_rx_ns: AtomicI64,
-    /// 마지막으로 PPDU가 끝난 것을 안 시각 (now_ns).
+    /// When a PPDU was last seen to end (now_ns).
     eof_ns: AtomicI64,
     stats: Stats,
     tx_ba: bool,
-    /// 순수 TCP ACK를 음성 큐로 (USBFWD_ACK_VO).
+    /// Pure TCP ACKs through the voice queue (USBFWD_ACK_VO).
     ack_vo: bool,
-    /// far_rssi보다 약하게 들리는 상대의 데이터 속도 (WEAKER도 참고), 그리고 상대마다 프레임이
-    /// 마지막으로 간 단계 (바뀌면 로그에 남김).
+    /// The data rate for peers heard more weakly than far_rssi (see also WEAKER), and the step each
+    /// peer's last frame went at (logged when it changes).
     far_vht: Vht,
     far_rssi: f32,
     rate_step: Mutex<HashMap<[u8; 6], usize>>,
@@ -363,63 +371,67 @@ struct Relay {
     last_ppdu: Mutex<i32>,
     ndpa_logged: AtomicU64,
     stop: AtomicBool,
-    /// RTL8912AU의 안전장치: 신호가 센 상대가 우리에게 보낸 프레임을 거의 모두 거듭 보내면 상대가
-    /// 우리 응답(ACK, Block Ack)을 받지 못하는 것이므로, 최근 우리에게 온 유니캐스트 프레임과 그중
-    /// 재전송을 세어 (창의 시작, 수, 재전송) 알아차리고 어댑터를 다시 올립니다. 그렇게 되던 알려진
-    /// 원인 (비워 둔 상대의 CMAC 표, [rtl8922a::Rtl8922a::add_peer])은 고쳤습니다.
+    /// A safeguard for the RTL8912AU: when a peer with a strong signal sends nearly every frame
+    /// again and again, it isn't getting our responses (ACK, Block Ack). So this counts recent
+    /// unicast frames to us and the resent ones among them (start of the window, count, resent), to
+    /// notice that and bring the adapter up again. The known cause (a peer's CMAC table left empty,
+    /// [rtl8922a::Rtl8922a::add_peer]) is fixed.
     answers: Mutex<AnswerWindow>,
     check_answers: bool,
-    /// 이때까지는 보지 않습니다 (다시 올리기가 너무 잦았을 때).
+    /// No looking until then (after too many restarts).
     answers_paused: Mutex<Option<Instant>>,
-    /// 어댑터를 다시 올려야 합니다 (stop과 함께 켭니다).
+    /// The adapter has to be brought up again (set together with stop).
     restart: AtomicBool,
-    /// 순수 TCP ACK를 보내기 전에 기다리는 조용한 시간(µs, 0이면 곧바로 보냄).
+    /// How long it has to be quiet before a pure TCP ACK is sent (µs; 0 sends it at once).
     ack_quiet_us: i64,
     /// The channel whose 80 MHz we're on (the first one, or where the host moved us with
     /// [Radio::tune]) and the primary channel now ([Radio::set_primary] within that 80 MHz).
     home: AtomicU8,
     primary: AtomicU8,
-    /// AWDL 상대마다 부드럽게 한 RSSI(0-100)와 마지막으로 들린 때: 가장 약한 것이 수신 이득의
-    /// 한계를 정합니다.
+    /// Each AWDL peer's smoothed RSSI (0 to 100) and when it was last heard: the weakest sets the
+    /// limit for the receive gain.
     peers: Mutex<HashMap<[u8; 6], (f32, Instant)>>,
-    /// 최근 우리에게 유니캐스트 데이터를 보낸 상대들: DIG가 신경 쓰는 링크.
+    /// Peers that recently sent us unicast data: the links the DIG cares about.
     data_peers: Mutex<HashMap<[u8; 6], Instant>>,
-    /// 청한 송신 보고: 번호 -> (A-MPDU인지, 때).
+    /// Transmit reports asked for: number -> (whether it was in an A-MPDU, when).
     reports: Mutex<HashMap<u8, (bool, Instant)>>,
     reports_logged: AtomicU64,
-    /// Block Ack이 보여 주는 상대마다의 창.
+    /// Each peer's window, as its Block Acks show it.
     ba_view: Mutex<HashMap<[u8; 6], BaView>>,
     sw_bar: bool,
-    /// 상대마다 마지막으로 들린 때 (우리에게 온 프레임이든 AWDL의 것이든): 그때 보낸 프레임은
-    /// 닿습니다.
+    /// When each peer was last heard (a frame to us or one of AWDL's): what is sent then reaches
+    /// it.
     heard: Mutex<HashMap<[u8; 6], Instant>>,
-    /// 상대가 보내는 데이터의 신호(0-100), 마지막 때, 지난 watchdog 뒤 프레임 수: 수신 이득은
-    /// 전송하는 상대에 맞아야 합니다.
+    /// The signal of the data a peer sends (0 to 100), when it last came, and how many frames since
+    /// the last watchdog: the receive gain has to suit the peer that is transferring.
     data_rssi: Mutex<HashMap<[u8; 6], (f32, Instant, u32)>>,
     presence: Mutex<Presence>,
-    /// 지난 통계 줄 뒤 PHY가 받은 CRC 정상과 실패 MPDU (모든 송신자: OFDM, HT, VHT).
+    /// MPDUs the PHY received since the last statistics line, with a good and a bad CRC (all
+    /// senders: OFDM, HT, VHT).
     crc: Mutex<[(u64, u64); 3]>,
-    /// 데이터 프레임(페이로드 있음)이 마지막으로 온 때, 그리고 그 뒤 호스트의 TCP ACK가 돌아와
-    /// 전파를 탄 시간(µs): 보내는 쪽 창이 기다리는 ACK 순환.
+    /// When a data frame (with a payload) last came, and how long after it the host's TCP ACK was
+    /// back on the air (µs): the ACK loop that the sender's window waits for.
     last_data_ns: AtomicI64,
     ack_host_us: Mutex<Vec<u32>>,
     ack_air_us: Mutex<Vec<u32>>,
-    /// 상대가 보내는 파일 내용만 본 이번 통계 구간 ([Bulk]).
+    /// This statistics period, counting only file content from peers ([Bulk]).
     bulk: Mutex<Bulk>,
-    /// 마지막으로 받은 프레임의 PPDU 카운터, 그리고 지금 PPDU에서 큰 데이터 프레임을 이미 셌는지:
-    /// 묶음 크기를 PPDU 단위로 셉니다.
+    /// The PPDU counter of the last frame received, and whether this PPDU already had a large data
+    /// frame counted: burst sizes are counted by PPDU.
     prev_ppdu: AtomicU8,
     ppdu_bulk: AtomicBool,
-    /// 무선 -> 호스트로 모으는 프레임들 (USB 전송 하나의 것, [UP_MAX]까지), 그리고 묶는지.
+    /// Frames being gathered for radio -> host (those of one USB transfer, up to [UP_MAX]), and
+    /// whether to gather them.
     up: Mutex<Vec<u8>>,
     up_batch: bool,
-    /// 상대의 PPDU가 끝나면 켜는 이벤트: tx_loop가 잡아 둔 ACK와 함께 잠들어 있을 때만 (eof_wanted).
+    /// Set when a peer's PPDU ends, but only while tx_loop sleeps with ACKs held (eof_wanted).
     eof_event: wait::Event,
     eof_wanted: AtomicBool,
 }
 
-/// 1초 창 안에서 받은 유니캐스트 수와 그중 재전송, 그리고 (보낸 이, 순서 번호)마다 받은 횟수:
-/// 응답하지 못하는 칩에서는 상대가 프레임마다 재전송 한도까지 (iPhone은 일고여덟 번) 거듭 보냅니다.
+/// Unicast frames received within a window of 1 s, the resent ones among them, and how often each
+/// (sender, sequence number) came: when the chip can't answer, the peer sends every frame up to its
+/// retry limit (an iPhone, seven or eight times).
 struct AnswerWindow {
     start: Instant,
     frames: u32,
@@ -438,18 +450,19 @@ impl AnswerWindow {
     }
 }
 
-/// 데이터를 주고받는 상대가 우리 채널에 머무는 비율: AWDL 상대는 자기 Wi-Fi 네트워크의 채널도
-/// 돌보므로 전송 중 프레임 사이의 틈은 모두 데이터가 멈춘 시간입니다.
+/// How much of the time a peer we exchange data with stays on our channel: an AWDL peer looks after
+/// its own Wi-Fi network's channel too, so every gap between frames during a transfer is time
+/// without data.
 #[derive(Default)]
 struct Presence {
     last: Option<Instant>,
-    /// 전송이 도는 동안 (200 ms 안의 데이터): 전체 시간과 4 ms 넘는 틈.
+    /// While a transfer runs (data within 200 ms): the total time, and the gaps over 4 ms.
     active: Duration,
     away: Duration,
     gaps: u64,
-    /// 길이별 틈: 4-12, 12-24, 24-48, 48-100, 100-200 ms.
+    /// Gaps by length: 4-12, 12-24, 24-48, 48-100, 100-200 ms.
     hist: [u32; 5],
-    /// 지금 데이터 흐름이 시작한 때, 그리고 처음 1초의 시간과 틈.
+    /// When the present flow of data started, and the time and gaps of its first second.
     run_start: Option<Instant>,
     first_active: Duration,
     first_away: Duration,
@@ -463,31 +476,33 @@ struct PathStats {
     evm: [i64; 2],
 }
 
-/// 이보다 큰 데이터 프레임을 파일 내용으로 봅니다. 상대가 우리 데이터에 답하는 TCP ACK와 Null
-/// 프레임은 작고 묶이지 않으며 20 MHz로도 와서, 누적 "rx rate" 줄을 흐립니다.
+/// Data frames larger than this are taken to be file content. A peer's TCP ACKs for our data and
+/// its Null frames are small, not aggregated and sometimes 20 MHz, and blur the "rx rate" line of
+/// totals.
 const BULK: usize = 1000;
-/// 속도 부호의 수 ([rate_name]: VHT 4스트림, HE 2스트림까지).
+/// The number of rate codes ([rate_name]: up to VHT with 4 streams and HE with 2).
 const RATES: usize = RATE_CODES;
 
-/// 우리에게 온 큰 데이터 프레임만 본 한 통계 구간: 상대가 어떤 속도로, 몇 개씩 묶어 보내는지, 그리고
-/// 같은 스트림 수의 프레임이 우리 쪽에서 얼마나 깨지는지. 상대가 2스트림을 두고 1스트림을 고른다면
-/// 그 까닭이 우리 수신(2스트림이 깨짐)인지, 확인 응답(재전송이 많음)인지를 가릅니다.
+/// One statistics period, counting only large data frames to us: at what rates and in what bursts
+/// the peer sends, and how often frames with as many streams arrive broken. If a peer picks one
+/// stream over two, this tells whether the reason is our reception (two-stream frames arrive
+/// broken) or our acknowledgements (many frames resent).
 struct Bulk {
     frames: u64,
     bytes: u64,
-    /// 재전송 비트가 켜진 프레임: 상대가 우리 확인을 못 받았다고 본 것.
+    /// Frames with the retry bit set: the peer didn't get our acknowledgement.
     retries: u64,
-    /// 큰 데이터 프레임이 하나라도 든 PPDU.
+    /// PPDUs with at least one large data frame.
     ppdus: u64,
-    /// 속도 코드마다 받은 바이트.
+    /// Bytes received at each rate code.
     bytes_at: [u64; RATES],
-    /// PPDU의 대역폭 (PHY 상태는 PPDU의 첫 MPDU에만 있습니다): 20, 40, 80, 160 MHz.
+    /// The PPDUs' bandwidth (only a PPDU's first MPDU has PHY status): 20, 40, 80, 160 MHz.
     bw: [u64; 4],
-    /// 속도 코드마다 CRC가 맞은 것과 깨진 HT·VHT MPDU. 깨진 프레임은 주소를 믿을 수 없어 모든
-    /// 송신자를 셉니다 (전송 중에는 거의 모두 그 상대입니다).
+    /// HT and VHT MPDUs with a good and a broken CRC at each rate code. A broken frame's addresses
+    /// can't be trusted, so this counts every sender (during a transfer nearly all are that peer).
     ok_at: [u64; RATES],
     bad_at: [u64; RATES],
-    /// 우리에게 온 채널 측정 (VHT NDPA): 상대가 우리 쪽으로 빔포밍하려고 묻는 것.
+    /// Channel soundings to us (VHT NDPA): a peer asking so that it can beamform towards us.
     ndpa: u64,
 }
 
@@ -504,8 +519,8 @@ impl Bulk {
         ndpa: 0,
     };
 
-    /// 통계 한 줄: 받은 양, 스트림 수마다 몫과 가장 많이 쓴 속도와 깨진 비율, 대역폭, 묶음 크기,
-    /// 재전송, 채널 측정.
+    /// One line of statistics: how much came, each stream count's share with its most used rate and
+    /// how much of it was broken, bandwidth, burst size, resent frames, soundings.
     fn summary(&self) -> String {
         let pct = |part: u64, whole: u64| 100.0 * part as f64 / whole.max(1) as f64;
         let mut per_stream = Vec::new();
@@ -542,13 +557,13 @@ impl Bulk {
 }
 
 impl Relay {
-    /// 약한 상대일수록 더 느린 속도: 설정한 속도는 팔 길이 거리에서 잰 것이고, 하드웨어는 재전송 때
-    /// 속도를 낮추지 않습니다 (DISDATAFB). v보다 빠르지 않습니다.
+    /// The weaker the peer, the slower the rate: the configured rate was measured at arm's length,
+    /// and the hardware doesn't lower it when resending (DISDATAFB). Never faster than `v`.
     fn rate_for(&self, dst: &[u8], v: Vht) -> Vht {
         let Some(rssi) = self.peers.lock().unwrap().get(dst).map(|(r, _)| *r) else {
             return v;
         };
-        // 신호가 그 아래인 단계 가운데 가장 느린 것 (v보다 느리면). 단계 0은 v 자체.
+        // The slowest of the steps the signal is below (if slower than `v`). Step 0 is `v` itself.
         let (step, rate) = std::iter::once((self.far_rssi, self.far_vht))
             .chain(WEAKER)
             .enumerate()
@@ -585,7 +600,8 @@ impl Relay {
         self.stats.rx_fwd.fetch_add(1, Relaxed);
     }
 
-    /// 모아 둔 프레임들을 호스트로 (USB 전송 하나를 다 읽었을 때, 재정렬 버퍼가 풀어 준 뒤).
+    /// Sends the gathered frames to the host (after a whole USB transfer, or once the reorder
+    /// buffer let some go).
     fn flush_up(&self) {
         if self.up_batch {
             self.send_batch(&mut self.up.lock().unwrap());
@@ -613,8 +629,8 @@ impl Relay {
             p.window = (params >> 6) & 0x3ff;
             if p.up {
                 self.stats.ba_open.fetch_add(1, Relaxed);
-                // 새 세션의 창은 우리 ADDBA 요청의 번호에서 시작합니다: 지난 세션의 창은 잊습니다
-                // (ba 다음에 ba_view: stalled_windows와 같은 순서).
+                // A new session's window starts at the number in our ADDBA request: forget the last
+                // session's (ba, then ba_view: the same order as stalled_windows).
                 let mut mac = [0u8; 6];
                 mac.copy_from_slice(&f[10..16]);
                 self.ba_view.lock().unwrap().remove(&mac);
@@ -628,8 +644,7 @@ impl Relay {
             );
         } else if f[25] == 2 && f.len() >= 28 {
             let params = u16::from_le_bytes([f[26], f[27]]);
-            // Initiator가 켜져 있습니다: 상대가 끝내는 것은 우리 세션이 아니라 자기 세션(우리 수신
-            // 쪽)입니다.
+            // Initiator is set: the peer is ending its own session (the one we receive), not ours.
             if (params >> 12) != 0 || params & 0x0800 != 0 {
                 return;
             }
@@ -643,18 +658,18 @@ impl Relay {
         }
     }
 
-    /// 이 상대와 Block Ack 합의가 열려 있고 그 안에서 A-MSDU를 받는지.
+    /// Whether a Block Ack agreement with this peer is open and allows A-MSDUs.
     fn amsdu_ok(&self, dst: &[u8]) -> bool {
         let mut t = self.ba.lock().unwrap();
         let p = t.peer(dst);
         p.up && p.amsdu
     }
 
-    /// 무선으로 가는 프레임에 번호를 매기고 A-MPDU에 실어도 되는지 말합니다.
+    /// Numbers a frame on its way to the radio, and says whether it may go into an A-MPDU.
     fn prepare_tx(&self, f: &mut [u8]) -> bool {
         let n = f.len();
         if n >= 33 && f[0] == 0xd0 && f[24] == 3 && f[25] == 1 {
-            // 상대의 Block Ack 요청에 우리가 내는 답: 상대가 한 번에 보낼 수 있는 양을 정합니다.
+            // Our answer to a peer's Block Ack request: it sets how much the peer may send at once.
             let params = u16::from_le_bytes([f[29], f[30]]);
             log!(
                 "Block Ack answered to {}: status {}, window {}, A-MSDU {}",
@@ -668,7 +683,7 @@ impl Relay {
             return false;
         }
         if f[0] == 0xd0 && n >= 33 && f[24] == 3 && f[25] == 0 {
-            // 우리 ADDBA 요청: 새 요청은 합의를 바꿉니다
+            // Our ADDBA request: a new one replaces the agreement
             let mut t = self.ba.lock().unwrap();
             let p = t.peer(&f[4..10]);
             p.up = false;
@@ -694,7 +709,7 @@ impl Relay {
         agg
     }
 
-    // ---- 재정렬 버퍼
+    // ---- Reorder buffer
 
     fn ro_emit(&self, r: &mut Reorder, i: usize) {
         let d = std::mem::take(&mut r.slot[i].d);
@@ -740,7 +755,7 @@ impl Relay {
         r.last = now;
         let mut d = sn.wrapping_sub(r.head) & 0xfff;
         if d >= 2048 {
-            // 창 뒤
+            // Behind the window
             if r.rel_test(sn) {
                 self.stats.ro_dup.fetch_add(1, Relaxed);
                 return;
@@ -752,7 +767,7 @@ impl Relay {
                 return;
             }
             let to = (r.head + WIN as u16) & 0xfff;
-            self.ro_advance(r, to); // 상대가 번호를 다시 시작했습니다: 다시 맞춤
+            self.ro_advance(r, to); // the peer started its numbers again: line up with it
             r.head = sn;
             d = 0;
         }
@@ -819,12 +834,12 @@ impl Relay {
         }
     }
 
-    // ---- 받기
+    // ---- Receiving
 
     fn on_rx(&self, p: &RxFrame) {
         let s = &self.stats;
         if p.ampdu_end {
-            // 상대의 PPDU가 끝남: 잡아 둔 TCP ACK를 내보낼 때 (tx_loop).
+            // A peer's PPDU ended: time to send the held TCP ACKs (tx_loop).
             self.eof_ns.store(now_ns(), SeqCst);
             if self.eof_wanted.load(SeqCst) {
                 self.eof_event.set();
@@ -832,7 +847,7 @@ impl Relay {
             s.ppdu_ends.fetch_add(1, Relaxed);
         }
         if p.data.is_empty() {
-            // 끝만 알리는 표시.
+            // A marker that says only that it ended.
             return;
         }
         s.rx_all.fetch_add(1, Relaxed);
@@ -869,7 +884,7 @@ impl Relay {
             ta.copy_from_slice(&f[10..16]);
             let now = Instant::now();
             self.heard.lock().unwrap().insert(ta, now);
-            // 데이터를 보내는 상대의 존재: 데이터가 흐르는 동안 프레임 사이의 틈.
+            // Whether a peer that sends data is there: the gaps between frames while data flows.
             if self
                 .data_peers
                 .lock()
@@ -909,7 +924,7 @@ impl Relay {
             && let Some(phy) = p.phy
             && (to_us || f[16..22] == AWDL_BSSID)
         {
-            // rtw88은 스테이션마다 ewma(rssi, 10, 16)를 둡니다.
+            // rtw88 keeps an ewma(rssi, 10, 16) for each station.
             let rssi = rssi_of(&phy.power) as f32;
             let mut ta = [0u8; 6];
             ta.copy_from_slice(&f[10..16]);
@@ -919,7 +934,7 @@ impl Relay {
             e.1 = Instant::now();
         }
         if ty == 1 {
-            // 우리에게 온 압축 Block Ack: 상대의 수신 창.
+            // A compressed Block Ack to us: the peer's receive window.
             let tid = f.get(17).map_or(0, |b| b >> 4);
             if to_us && f[0] == 0x94 && len >= 28 && u16::from_le_bytes([f[16], f[17]]) & 0x0004 != 0 && tid != 0 {
                 s.ba_rx_other_tid.fetch_add(1, Relaxed);
@@ -928,14 +943,14 @@ impl Relay {
                 let ssn = u16::from_le_bytes([f[18], f[19]]) >> 4;
                 let bitmap = u64::from_le_bytes(f[20..28].try_into().unwrap());
                 s.ba_rx.fetch_add(1, Relaxed);
-                // 빠진 것 뒤에 받은 프레임: 상대가 기다리는 구멍.
+                // Frames received after a missing one: the hole the peer is waiting for.
                 if bitmap != 0 && (bitmap >> bitmap.trailing_ones()) != 0 {
                     s.ba_rx_holes.fetch_add(1, Relaxed);
                 }
                 let mut ta = [0u8; 6];
                 ta.copy_from_slice(&f[10..16]);
                 let now = Instant::now();
-                // ba를 ba_view보다 먼저 잠급니다 (stalled_windows와 같은 순서).
+                // Locks ba before ba_view (the same order as stalled_windows).
                 let next = self.ba.lock().unwrap().0.iter().find(|p| p.used && p.mac == ta).map(|p| p.next_sn);
                 let mut views = self.ba_view.lock().unwrap();
                 let v = views.entry(ta).or_insert(BaView {
@@ -948,8 +963,8 @@ impl Relay {
                 if v.ssn != ssn
                     && let Some(next) = next
                 {
-                    // 창 시작이 한 번에 64보다 크게 앞으로 뛰거나 뒤로 가는 것은 우리가 보낸 번호로는
-                    // 설명되지 않습니다: 그때 우리 다음 번호와 함께 적습니다.
+                    // The numbers we sent can't explain a window start that jumps ahead by more
+                    // than 64 at once, or goes back: log it with our next number.
                     let step = ssn.wrapping_sub(v.ssn) & 0xfff;
                     if (step > WIN as u16 || step >= 2048) && s.ba_jump_logged.fetch_add(1, Relaxed) < 30 {
                         let (dir, by) = if step < 2048 { ("ahead", step) } else { ("back", 4096 - step) };
@@ -962,8 +977,9 @@ impl Relay {
                     }
                 }
                 if v.ssn != ssn {
-                    // 오래 멈췄던 창: 그동안 우리 순서 번호가 얼마나 앞서 나갔는지 (2048 이상이면 상대는
-                    // 우리 새 프레임을 지난 것으로 보고 버립니다).
+                    // A window that had stopped for long: how far our sequence numbers went ahead
+                    // meanwhile (at 2048 or more, the peer takes our new frames for old ones and
+                    // drops them).
                     let still = now - v.moved;
                     if still >= Duration::from_millis(300)
                         && let Some(next) = next
@@ -984,12 +1000,12 @@ impl Relay {
                 v.bitmap = bitmap;
                 v.last = now;
             }
-            // 제어 프레임은 전파에 남고, 우리에게 온 Block Ack Request는 창을 옮깁니다
+            // Control frames stay on the air, and a Block Ack Request to us moves the window
             if self.reorder_ms > 0 && to_us && f[0] == 0x84 && len >= 20 {
                 self.ro_bar(&f[10..16], f[17] >> 4, u16::from_le_bytes([f[18], f[19]]) >> 4);
             }
             if f[0] == 0x54 && len >= 19 {
-                // VHT NDPA: 채널을 측정하는 상대
+                // VHT NDPA: a peer that sounds the channel
                 if to_us {
                     s.ndpa_to_us.fetch_add(1, Relaxed);
                     self.bulk.lock().unwrap().ndpa += 1;
@@ -1016,7 +1032,7 @@ impl Relay {
             self.on_ba_action(f);
         }
         if to_us && f[0] == 0xd0 && len >= 33 && f[24] == 3 && f[25] == 0 {
-            // 상대의 Block Ack 요청: 상대가 원하는 창.
+            // The peer's Block Ack request: the window it wants.
             let params = u16::from_le_bytes([f[27], f[28]]);
             log!(
                 "Block Ack asked by {}: TID {}, window {}, A-MSDU {}",
@@ -1100,8 +1116,8 @@ impl Relay {
         out.push(self.last_rssi.load(Relaxed) as i8 as u8);
         out.extend_from_slice(&(len as u16).to_le_bytes());
         out.extend_from_slice(f);
-        // 우리에게 온 유니캐스트 QoS 데이터 (서브타입 8만), No Ack이 아닌 모든 ACK 정책은 재정렬
-        // 버퍼를 거칩니다.
+        // Unicast QoS data to us (subtype 8 only) goes through the reorder buffer, with any ACK
+        // policy but No Ack.
         if self.reorder_ms > 0 && to_us && f[0] == 0x88 && len >= 26 && (f[24] >> 5) & 3 != 1 {
             self.ro_input(&out, &f[10..16], f[24] & 0x0f, u16::from_le_bytes([f[22], f[23]]) >> 4, Instant::now());
         } else {
@@ -1109,12 +1125,13 @@ impl Relay {
         }
     }
 
-    /// 우리에게 온 유니캐스트 프레임 하나: 1초 창 안에서 서로 다른 프레임 셋 이상이 저마다 다섯 번
-    /// 넘게 오면 상대가 우리 응답을 받지 못하는 것으로 봅니다. 재전송 비율만으로는 보지 않습니다:
-    /// 전송 끝 무렵에는 Block Ack이 빠뜨린 MPDU의 재전송(한두 번이면 닿음)이 남은 프레임의 대부분이
-    /// 될 수 있습니다. 다시 올린 직후에는 상대가 그동안 쌓인 프레임을 재전송으로 보내므로 잠시 보지
-    /// 않고 (run의 다시 올리기), 먼 상대는 약한 신호 탓에 우리 ACK을 놓치므로 신호가 약한 상대(RSSI 40
-    /// 아래)는 보지 않습니다.
+    /// One unicast frame to us: when at least three different frames each come more than five times
+    /// within a window of 1 s, the peer isn't getting our responses. The share of resent frames
+    /// alone doesn't decide it: towards the end of a transfer, MPDUs that a Block Ack lacked (and
+    /// that get here after one or two more tries) can be most of what is left. Right after a
+    /// restart the peer sends what had piled up as resent frames, so it doesn't look for a while
+    /// (see the restart in run), and it leaves out peers with a weak signal (RSSI under 40), as
+    /// they miss our ACKs because of that.
     fn check_answered(&self, f: &[u8]) {
         if self.answers_paused.lock().unwrap().is_some_and(|t| Instant::now() < t) {
             return;
@@ -1334,9 +1351,11 @@ impl Relay {
             );
         }
         {
-            // 파일 내용만 본 이번 구간: 전송이 있었을 때만 남기고, 구간마다 비웁니다.
+            // This period's file content: logged only if there was a transfer, and cleared every
+            // period.
             let b = std::mem::replace(&mut *self.bulk.lock().unwrap(), Bulk::EMPTY);
-            // 무선으로 멀쩡히 받고도 MAC이 버린 것 (FIFO가 USB보다 빨리 참).
+            // What arrived fine over the air but the MAC dropped (the FIFO filled faster than USB
+            // empties it).
             let mac = radio
                 .rtw88()
                 .and_then(|c| c.rx_reports(&[RXERR_MAC_DROP, RXERR_VHT_OK]).ok())
@@ -1394,16 +1413,17 @@ impl Relay {
         self.ro.lock().unwrap().retain(|_, r| r.stored > 0 || r.last.elapsed() < SILENT);
     }
 
-    /// 멈춘 창에 대한 Block Ack Request: 하드웨어가 A-MPDU의 MPDU 하나를 포기하면 (상대가 자리를
-    /// 비웠을 때 등) 상대의 재정렬 버퍼가 그것을 기다리며 뒤의 모든 것을 붙잡아 TCP 흐름이
-    /// 멈춥니다. 멈춤이란: 우리가 그 시작 너머의 프레임을 보내는 동안 상대가 우리 A-MPDU에 (30 ms
-    /// 안의 Block Ack으로) 50 ms 동안 같은 창 시작으로 답하는 것. 그러면 구멍과 그 뒤에 상대가 이미
-    /// 가진 프레임들 너머로 창을 옮기는 BAR를 보내고, 잃은 것은 TCP가 다시 보냅니다.
+    /// Block Ack Requests for stopped windows: when the hardware gives up on one MPDU of an A-MPDU
+    /// (while the peer was away, say), the peer's reorder buffer waits for it and holds everything
+    /// after it, and the TCP flow stops. Stopped means: while we send frames beyond its start, the
+    /// peer answers our A-MPDUs (with a Block Ack within 30 ms) with the same window start for 50
+    /// ms. Then we send a BAR that moves the window past the hole and the frames after it that the
+    /// peer already has, and TCP resends what was lost.
     ///
-    /// 상대가 자리를 비운 동안 보낸 프레임이 2048개를 넘으면 우리 다음 순서 번호가 상대 창 시작의
-    /// 뒤쪽 절반에 들어가, 상대는 새 프레임을 지난 것으로 여겨 버립니다 (802.11 수신 재정렬). 그때는
-    /// 상대가 다시 들리면 (Block Ack 답이 없어도) BAR 두 개로 창을 우리 마지막 64개 앞까지 옮깁니다:
-    /// 한 번에 2048 미만씩이라야 상대가 받아들입니다.
+    /// If more than 2048 frames were sent while the peer was away, our next sequence number falls
+    /// into the half behind its window start, and it drops new frames as old ones (802.11 receive
+    /// reordering). Then, once the peer is heard again (even without a Block Ack), two BARs move
+    /// the window to our last 64: it accepts them only in steps of less than 2048.
     fn stalled_windows(&self) -> Vec<([u8; 6], u16)> {
         if !self.sw_bar {
             return Vec::new();
@@ -1417,7 +1437,7 @@ impl Relay {
             let Some(p) = ba.0.iter().find(|p| p.used && p.up && p.mac == *mac) else {
                 continue;
             };
-            // 상대가 우리 채널에 있을 때만: 최근 3 ms 안에 들렸습니다.
+            // Only while the peer is on our channel: heard within the last 3 ms.
             if heard.get(mac).is_none_or(|t| now - *t > Duration::from_millis(3)) {
                 continue;
             }
@@ -1427,7 +1447,8 @@ impl Relay {
             let stalled = sending && answering && now - v.moved > Duration::from_millis(50);
             let again = v.bar_at.is_none_or(|t| now - t > Duration::from_millis(100));
             if (2..2048).contains(&ahead) && stalled && again {
-                // 창 시작의 구멍과 그 뒤에 상대가 이미 가진 흐름 너머로.
+                // Past the hole at the window's start and the run after it that the peer already
+                // has.
                 let run = (v.bitmap >> 1).trailing_ones() as u16;
                 let to = (v.ssn + 1 + run).min(v.ssn + ahead) & 0xfff;
                 v.bar_at = Some(now);
@@ -1460,7 +1481,7 @@ impl Relay {
     }
 }
 
-/// 마지막 데이터 프레임 뒤 TCP ACK가 여기까지 오는 데 걸린 시간을 적습니다 (20 ms 안: 전송 중).
+/// Notes how long after the last data frame a TCP ACK got here (within 20 ms: during a transfer).
 fn ack_latency(relay: &Relay, into: &Mutex<Vec<u32>>) {
     let d = now_ns() - relay.last_data_ns.load(Relaxed);
     if (0..20_000_000).contains(&d) {
@@ -1471,9 +1492,10 @@ fn ack_latency(relay: &Relay, into: &Mutex<Vec<u32>>) {
     }
 }
 
-/// 상대 창 시작 `ssn`이 우리 다음 순서 번호 `next`보다 2048 이상 뒤처졌으면 (상대에게는 우리 새
-/// 프레임이 지난 것) 창을 우리 마지막 [WIN]개 앞까지 옮기는 BAR 두 개의 시작 번호. 수신 쪽은 창
-/// 시작보다 1..2048 앞인 BAR만 받아들이므로 반씩 갑니다.
+/// If a peer's window start `ssn` is 2048 or more behind our next sequence number `next` (so that
+/// our new frames look old to it): the starting numbers of the two BARs that move the window to our
+/// last [WIN]. A receiver accepts only a BAR 1..2048 ahead of its window start, so each goes half
+/// the way.
 fn far_bars(ssn: u16, next: u16) -> Option<(u16, u16)> {
     if next.wrapping_sub(ssn) & 0xfff < 2048 {
         return None;
@@ -1483,19 +1505,19 @@ fn far_bars(ssn: u16, next: u16) -> Option<(u16, u16)> {
     Some(((ssn + d / 2) & 0xfff, to))
 }
 
-/// TID 0에 대한 압축 Block Ack Request (802.11 헤더, BAR 제어, 시작 순서 번호).
+/// A compressed Block Ack Request for TID 0 (802.11 header, BAR control, starting sequence number).
 fn bar_frame(ra: &[u8; 6], ta: &[u8; 6], ssn: u16) -> Vec<u8> {
     let mut f = Vec::with_capacity(20);
     f.extend_from_slice(&[0x84, 0x00, 0x00, 0x00]);
     f.extend_from_slice(ra);
     f.extend_from_slice(ta);
-    f.extend_from_slice(&0x0004u16.to_le_bytes()); // 보통 ACK, 압축 비트맵, TID 0
+    f.extend_from_slice(&0x0004u16.to_le_bytes()); // normal ACK, compressed bitmap, TID 0
     f.extend_from_slice(&(ssn << 4).to_le_bytes());
     f
 }
 
-/// AWDL 데이터 프레임 안의 TCP 헤더 (802.11 헤더, Apple OUI의 LLC/SNAP, 6바이트 AWDL 데이터 헤더,
-/// ethertype, 그다음 IPv6). 있으면.
+/// The TCP header inside an AWDL data frame (802.11 header, LLC/SNAP with Apple's OUI, 6-byte AWDL
+/// data header, ethertype, then IPv6), if there is one.
 fn awdl_tcp(f: &[u8]) -> Option<usize> {
     let len = f.len();
     if len < 26 || f[0] & 0x0c != 0x08 {
@@ -1507,7 +1529,7 @@ fn awdl_tcp(f: &[u8]) -> Option<usize> {
         24
     };
     if f[0] & 0x80 != 0 && f[24] & 0x80 != 0 {
-        h += 14; // A-MSDU 서브프레임 헤더
+        h += 14; // A-MSDU subframe header
     }
     let (mut et, mut ip) = (h + 6, h + 8);
     if len > h + 6 && f[h..h + 6] == [0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2] {
@@ -1520,7 +1542,7 @@ fn awdl_tcp(f: &[u8]) -> Option<usize> {
     Some(ip + 40)
 }
 
-/// 순수 누적 TCP ACK (페이로드도 SYN/FIN/RST도 없음): 그 ACK 번호.
+/// A pure cumulative TCP ACK (no payload, no SYN, FIN or RST): its ACK number.
 fn pure_ack(f: &[u8]) -> Option<u32> {
     let tcp = awdl_tcp(f)?;
     let ip = tcp - 40;
@@ -1542,7 +1564,7 @@ fn usage() -> io::Error {
     io::Error::other("bad arguments")
 }
 
-/// 호스트 -> 무선 데이터그램의 off에서 시작하는 프레임: (속도, ACK 없음, 프레임, 다음 off).
+/// The frame that starts at `off` in a host -> radio datagram: (rate, no ACK, frame, next off).
 fn host_record(d: &[u8], off: usize) -> Option<(u8, bool, &[u8], usize)> {
     match d.get(off)? {
         1 if off == 0 && d.len() >= 4 + 10 => Some((d[1], d[2] & 1 != 0, &d[4..], d.len())),
@@ -1556,7 +1578,7 @@ fn host_record(d: &[u8], off: usize) -> Option<(u8, bool, &[u8], usize)> {
 }
 
 pub fn main() {
-    // 드라이버 자신의 진행 줄(올리기, 보정)도 우리 것처럼 stderr로 갑니다.
+    // The driver's own progress lines (bring-up, calibration) go to stderr like ours.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_target(false)
@@ -1624,7 +1646,8 @@ fn run() -> io::Result<()> {
         log!("--mac must be a unicast aa:bb:cc:dd:ee:ff");
         usage()
     })?;
-    // 어댑터: 환경 변수로 고른 것, 아니면 꽂혀 있는 RTL8912AU, 아니면 T3U Nano.
+    // The adapter: the one the environment names, else an RTL8912AU if plugged in, else the T3U
+    // Nano.
     let usb = match (env_num("USBFWD_VID"), env_num("USBFWD_PID")) {
         (Some(vid), Some(pid)) => UsbId { vid, pid },
         _ if Usb::present(UsbId::RTL8912AU) => UsbId::RTL8912AU,
@@ -1643,8 +1666,9 @@ fn run() -> io::Result<()> {
     let vht = parse_vht("USBFWD_DATA_VHT");
     let ack_vht = parse_vht("USBFWD_ACK_VHT").or(vht);
     let far_vht = parse_vht("USBFWD_FAR_VHT").unwrap_or(Vht::new(2, 5));
-    // RTL8912AU는 신호가 센 상대에게 데이터를 HE 2SS MCS11로: 1.26 GB 영상의 PC→iPhone이 VHT
-    // 2SS MCS7의 35.8 MB/s에서 50.2 MB/s로 (Block Ack이 빠뜨린 MPDU 없음).
+    // The RTL8912AU sends data to peers with a strong signal at HE 2SS MCS11: a 1.26 GB video to an
+    // iPhone went from 35.8 MB/s at VHT 2SS MCS7 to 50.2 MB/s (with no MPDU missing from a Block
+    // Ack).
     let he_data = match std::env::var("USBFWD_DATA_HE") {
         Ok(s) => {
             let p: Vec<u8> = s.split('/').filter_map(|x| x.trim().parse().ok()).collect();
@@ -1654,10 +1678,11 @@ fn run() -> io::Result<()> {
     }
     .filter(|_| rtw89);
     let reorder_ms = env_num::<u64>("USBFWD_REORDER_MS").unwrap_or(80);
-    // 순수 TCP ACK를 상대가 이만큼 조용할 때까지, 길어야 hold만큼 모읍니다. RTL8912AU는 상대의 PPDU가
-    // 끝날 때 내보내므로(USBFWD_ACK_EOF_US) 이 둘은 그 끝을 놓쳤을 때만 씁니다: 짧으면 USB로 PPDU가
-    // 나뉘어 오는 틈에도 ACK가 나가 PPDU마다 ACK 프레임이 셋쯤 됩니다. 1.26 GB 영상을 받는 데 100/500 us가
-    // 44.0 MB/s, 300/1500이 47.1, 여기에 PPDU 끝을 더하면 51~57. T3U의 200/2000은 그대로.
+    // Gathers pure TCP ACKs until the peer has been quiet this long, and for `hold` at most. The
+    // RTL8912AU sends them when the peer's PPDU ends (USBFWD_ACK_EOF_US), so these two matter only
+    // when that end was missed: too short, and ACKs also go out in the gaps while a PPDU comes in
+    // pieces over USB, about three ACK frames for each PPDU. Receiving a 1.26 GB video, 100/500 us
+    // gave 44.0 MB/s, 300/1500 gave 47.1, and with the PPDU's end 51 to 57. The T3U keeps 200/2000.
     let ack_quiet_us = env_num::<i64>("USBFWD_ACK_QUIET_US").unwrap_or(if rtw89 { 300 } else { 200 }).max(0);
     let ack_hold_us = env_num::<u64>("USBFWD_ACK_HOLD_US").unwrap_or(if rtw89 { 1500 } else { 2000 }).max(100);
     let tx_ba = env_num::<u32>("USBFWD_TX_BA").unwrap_or(0) != 0;
@@ -1678,7 +1703,7 @@ fn run() -> io::Result<()> {
             &[a, b] if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => Some([a, b]),
             _ => None,
         });
-    // RTL8912AU: USB 전송 하나에 담는 프레임 수/KB (1이면 하나씩).
+    // RTL8912AU: frames/KB put into one USB transfer (1: one each).
     let agg_spec = std::env::var("USBFWD_TX_AGG").unwrap_or_default();
     let agg_field = |i: usize| agg_spec.split('/').nth(i).and_then(|m| m.trim().parse::<usize>().ok());
     let usb_tx_agg = wirdrop_radio::rtl8922a::TxAgg::new(agg_field(0).unwrap_or(16), agg_field(1).unwrap_or(20) << 10);
@@ -1688,14 +1713,14 @@ fn run() -> io::Result<()> {
         bw_mhz: bw,
         mac: ours,
         tx_power: env_num("USBFWD_TX_POWER"),
-        // RTL8912AU: 32. AWDL 상대는 슬롯 사이에 수십 ms씩 채널을 비우는데, 그때 칩에 쌓인
-        // 프레임이 8번 재전송을 금방 다 쓰고 버려져 TCP가 속도를 반으로 줄였습니다 (1.26 GB를
-        // iPhone에 보내며 빠른 재전송 70여 번, 23.2 MB/s). 32번이면 백오프가 길어져 상대가 돌아올
-        // 때까지 버티고 (빠른 재전송 1번), 같은 설정에서 35.8 MB/s.
-        // RTL8822BU too: sending a 270 MB video from the phone to an iPad with 8, every TCP loss
-        // came as 25 segments (one A-MPDU, by our guess the chip's time limit of 0x70 at VHT 1/2)
-        // or two to four times that, clustered in the slots where the iPad was on a channel we
-        // can't follow (6, 149): 11,000 to 38,000 segments resent.
+        // RTL8912AU: 32. An AWDL peer leaves the channel for tens of ms between its slots. Frames
+        // waiting in the chip then used up 8 tries quickly and were dropped, and TCP halved its
+        // speed (about 70 fast retransmits while sending 1.26 GB to an iPhone, at 23.2 MB/s). With
+        // 32, the longer backoff lasts until the peer is back (1 fast retransmit): 35.8 MB/s with
+        // the same settings. RTL8822BU too: sending a 270 MB video from the phone to an iPad with
+        // 8, every TCP loss came as 25 segments (one A-MPDU, by our guess the chip's time limit of
+        // 0x70 at VHT 1/2) or two to four times that, clustered in the slots where the iPad was on
+        // a channel we can't follow (6, 149): 11,000 to 38,000 segments resent.
         retry_limit: env_num("USBFWD_RETRY_LIMIT").unwrap_or(32),
         igi: env_num("USBFWD_IGI"),
         ampdu_max,
@@ -1771,7 +1796,7 @@ fn run() -> io::Result<()> {
             log!("Block Ack mode on: A-MPDU of up to {ampdu_max} MPDUs to peers that agree, USB TX aggregation 3");
         }
     }
-    // 백오프 없는 AIFSN 2: 최선 노력 송신자는 AIFSN 3에 백오프까지 기다립니다.
+    // AIFSN 2 without backoff: a best effort sender waits for AIFSN 3 and a backoff.
     let voice_access = |radio: &Radio| {
         if ack_vo {
             match radio.set_voice_access(34, 0, 2) {
@@ -1791,7 +1816,8 @@ fn run() -> io::Result<()> {
         far_vht.name()
     );
 
-    // 다시 올린 때들: 2분에 다섯 번이면 칩이 아니라 먼 상대의 약한 링크로 보고 2분 동안 보지 않습니다.
+    // When it was restarted: five times in 2 minutes, and we take it for a distant peer's weak link
+    // and not the chip, and don't look for 2 minutes.
     let mut restarts: Vec<Instant> = Vec::new();
     loop {
         std::thread::scope(|s| {
@@ -1843,8 +1869,8 @@ fn run() -> io::Result<()> {
             restarts.clear();
         }
         let t = Instant::now();
-        // 상대들은 우리를 그대로 기억하고 곧바로 RTS나 A-MPDU를 보내므로, 앞의 주소 CAM과 Block Ack
-        // 합의를 새 칩에 다시 씁니다.
+        // The peers still remember us and send RTS or A-MPDUs right away, so the earlier address
+        // CAM and Block Ack agreements go into the new chip.
         let peers = radio.peers();
         radio.close();
         radio = Radio::open(cfg.clone())?;
@@ -1860,7 +1886,7 @@ fn run() -> io::Result<()> {
         radio.restore_peers(peers);
         voice_access(&radio);
         *relay.answers.lock().unwrap() = AnswerWindow::new();
-        // 그동안 쌓였던 프레임이 재전송으로 몰려옵니다.
+        // Frames that piled up meanwhile come in as resent ones.
         let mut paused = relay.answers_paused.lock().unwrap();
         let hold = Instant::now() + Duration::from_secs(4);
         if paused.is_none_or(|t| t < hold) {
@@ -1876,8 +1902,9 @@ fn run() -> io::Result<()> {
     Ok(())
 }
 
-/// 2초마다 도는 watchdog: 최근 10초에 들린 가장 약한 AWDL 상대로 한계를 둔 동적 초기 이득
-/// (없으면 커버리지 모드). RTL8822B는 그것을 따르는 EDCCA 문턱과 송신 출력 추적도 합니다.
+/// The watchdog, every 2 s: the dynamic initial gain, limited by the weakest AWDL peer heard in the
+/// last 10 s (coverage mode if none was). With the RTL8822B also the EDCCA threshold that follows
+/// it, and transmit power tracking.
 fn watchdog(radio: &Radio, relay: &Relay) {
     let mut dm = Dm::default();
     dm.edcca = env_num::<u32>("USBFWD_EDCCA").unwrap_or(0) != 0;
@@ -1894,9 +1921,9 @@ fn watchdog(radio: &Radio, relay: &Relay) {
         }
         relay.forget_silent();
         let min_rssi = {
-            // 전송하는 상대 가운데 가장 약한 것 (2초에 데이터 프레임 수십 개), 없으면 최근 데이터를
-            // 보낸 가장 약한 것, 그것도 없으면 들린 가장 약한 AWDL 상대: 약한 쉬는 기기에 맞춘
-            // 이득이면 팔 길이 거리의 폰이 수신기를 과하게 몰아붙입니다.
+            // The weakest of the peers that are transferring (tens of data frames in 2 s), else the
+            // weakest that recently sent data, else the weakest AWDL peer heard: with a gain set
+            // for a weak idle device, a phone at arm's length overdrives the receiver.
             let mut data = relay.data_rssi.lock().unwrap();
             data.retain(|_, (_, t, _)| t.elapsed() < Duration::from_secs(10));
             let mut peers = relay.peers.lock().unwrap();
@@ -2017,22 +2044,23 @@ fn tx_loop(
 ) {
     const BATCH: usize = 32;
     let mut buf = vec![0u8; 65536];
-    // 프레임, 속도, A-MPDU, ACK 없음, 송신 보고 번호
+    // Frame, rate, A-MPDU, no ACK, transmit report number
     type Queued = (Vec<u8>, TxRate, bool, bool, Option<u8>, bool);
     let mut pool: Vec<Queued> = Vec::with_capacity(BATCH);
-    // 호스트가 연달아 보낸 같은 상대의 데이터 프레임을 이 크기(MPDU 바이트)까지 A-MSDU 하나로 합칩니다
-    // (0 = 안 합침): 칩이 USB 전송과 A-MPDU에 담는 프레임 수가 한도라, 하나에 MSDU 4~5개를 실으면 PC→iPhone이
-    // 46.8에서 약 73 MB/s가 됩니다.
+    // Joins data frames that the host sends one after the other to one peer into an A-MSDU of up to
+    // this size (MPDU bytes; 0 = don't): the limit is how many frames the chip takes in a USB
+    // transfer and an A-MPDU, so with 4 or 5 MSDUs in each, sending to an iPhone goes from 46.8 to
+    // about 73 MB/s.
     let amsdu_max = env_num::<usize>("USBFWD_TX_AMSDU")
         .unwrap_or(if radio.rtw89().is_some() { 7935 } else { 0 })
         .min(7935);
-    // 잡아 둔 TCP ACK가 있으면 recv_from(1 ms 시간 제한이 실제로는 약 1.5 ms)으로 잠들지 않고 들어온 것과
-    // 내보낼 때를 계속 봅니다.
+    // While TCP ACKs are held, keeps looking for what came in and for the time to send them,
+    // instead of sleeping in recv_from (whose timeout of 1 ms is really about 1.5 ms).
     let ack_poll = env_num::<u32>("USBFWD_ACK_POLL").unwrap_or(1) != 0;
-    // 합치는 중인 A-MSDU: 프레임, 받는 쪽, MSDU 수, 속도, ACK 없음.
+    // The A-MSDU being joined: frame, receiver, number of MSDUs, rate, no ACK.
     type Merging = (Vec<u8>, [u8; 6], usize, u8, bool);
     let mut merge: Option<Merging> = None;
-    // 합친 것을 보낼 프레임으로: 하나뿐이면 원래 모양으로.
+    // What was joined, as a frame to send: in its original form if it is only one.
     let merged = |m: Merging| -> (Vec<u8>, u8, bool) {
         let (mut f, _, k, rate, noack) = m;
         if k == 1 {
@@ -2047,7 +2075,7 @@ fn tx_loop(
         f.shrink_to_fit();
         (f, rate, noack)
     };
-    // 송신 보고는 RTL8822B 펌웨어만 답합니다.
+    // Only the RTL8822B's firmware answers transmit reports.
     let report_every = if radio.has_tx_reports() {
         env_num::<u32>("USBFWD_TX_REPORT").unwrap_or(8)
     } else {
@@ -2058,11 +2086,12 @@ fn tx_loop(
     let mut last_stop = last;
     let mut last_bf = last;
     let mut bfer_armed: Option<[u8; 6]> = None;
-    // 조용한 순간을 기다리는 ACK. 보내기는 이 스레드만 합니다.
+    // The ACK waiting for a quiet moment. Only this thread sends.
     let mut pend: Option<(Vec<u8>, u8, bool, u32)> = None;
     let mut pend_since = Instant::now();
-    // 상대의 PPDU가 끝나고 이만큼 지나면 잡아 둔 ACK를 내보냅니다 (0 = 안 봄): 그 PPDU의 데이터에 대한
-    // 호스트의 ACK(중앙값 약 35 us 뒤)가 다 나왔을 때, PPDU마다 한 번만.
+    // Sends the held ACKs this long after a peer's PPDU ends (0 = don't look): by then the host's
+    // ACKs for its data (after about 35 us, in the median) are all here, so it is once for each
+    // PPDU.
     let ack_eof = env_num::<i64>("USBFWD_ACK_EOF_US")
         .unwrap_or(if radio.rtw89().is_some() { 60 } else { 0 })
         .max(0)
@@ -2070,12 +2099,13 @@ fn tx_loop(
     if ack_eof > 0 {
         log!("TCP ACKs let go {} us after a PPDU ends", ack_eof / 1000);
     }
-    // 마지막으로 ACK를 내보낸 시각 (now_ns): 그 뒤에 끝난 PPDU만 셉니다.
+    // When ACKs were last sent (now_ns): only PPDUs that ended after it count.
     let mut released_ns = 0i64;
-    // 잡아 둔 ACK와 함께 PPDU 끝을 기다리는 방법 (USBFWD_ACK_WAIT). 지켜보면 받는 동안 코어 하나의 40%를
-    // 씁니다. 잠들면 PPDU가 끝날 때 rx 스레드가 깨우고, 그 뒤 ack_eof까지만 지켜봅니다. 그동안 호스트가
-    // 보낸 것은 깨어나서 읽습니다: 상대의 PPDU가 전파를 차지하는 동안이라 어차피 나가지 못합니다. PPDU 끝을
-    // 보지 않는 RTL8822B는 µs 단위의 조용한 시간을 재야 해서 지켜봅니다.
+    // How to wait for the end of a PPDU with ACKs held (USBFWD_ACK_WAIT). Polling takes 40% of a
+    // core while receiving. Sleeping, the rx thread wakes us when the PPDU ends, and we poll only
+    // for ack_eof after that. What the host sent meanwhile is read on waking: it couldn't have gone
+    // out anyway, with the peer's PPDU on the air. The RTL8822B doesn't show the end of a PPDU and
+    // has to measure the quiet in µs, so it polls.
     let ack_wait = if ack_eof > 0 {
         env_num::<i64>("USBFWD_ACK_WAIT").unwrap_or(1).max(0)
     } else {
@@ -2085,8 +2115,9 @@ fn tx_loop(
     // Frames taken from the host so far, and the count last told to it (TAKEN_REPORT).
     let (mut taken, mut told, mut told_at) = (0u64, 0u64, Instant::now());
     let mut strangers = 0u64;
-    // 할 일이 없을 때 깨어나는 간격(ms): 재정렬 버퍼의 시한(80 ms)과 멈춘 창을 봅니다. 호스트가 보낸 것은
-    // 기다리지 않고 바로 깨웁니다. USBFWD_ACK_POLL=0으로 ACK를 잡아 둔 동안은 1 ms.
+    // How often to wake up with nothing to do (ms), to look at the reorder buffer's deadline (80
+    // ms) and at stopped windows. What the host sends wakes us at once. With USBFWD_ACK_POLL=0, 1
+    // ms while ACKs are held.
     const IDLE_MS: i32 = 10;
     let release = |pend_since: Instant, released_ns: i64| -> bool {
         let now = now_ns();
@@ -2123,8 +2154,8 @@ fn tx_loop(
         }
         pool.clear();
     };
-    // 순수 TCP ACK는 Block Ack 세션 밖에서 평범한 데이터로 보냅니다: 세션 안이면 반이중 링크가 잃은
-    // ACK 하나가 뒤의 모든 ACK를 상대의 재정렬 버퍼에 붙잡아 둡니다.
+    // Pure TCP ACKs go as plain data outside the Block Ack session: inside it, one ACK that the
+    // half-duplex link lost would hold all the ACKs after it in the peer's reorder buffer.
     let air = |pool: &mut Vec<Queued>, f: &[u8], rate: u8, noack: bool, v: Option<Vht>, pure: bool| {
         if pool.len() == BATCH {
             flush(pool);
@@ -2133,7 +2164,7 @@ fn tx_loop(
         let mut d = if relay.tx_ba && pure && f.len() >= 26 && f[0] == 0x88 && f[24] & 0x80 == 0 {
             let mut d = Vec::with_capacity(f.len() - 2);
             d.extend_from_slice(&f[..24]);
-            d[0] = 0x08; // QoS 데이터 -> 데이터, QoS 제어 필드 없이
+            d[0] = 0x08; // QoS data -> data, without the QoS control field
             d.extend_from_slice(&f[26..]);
             d
         } else {
@@ -2142,7 +2173,7 @@ fn tx_loop(
         let use_vht = v.filter(|_| unicast_data).map(|v| relay.rate_for(&f[4..10], v));
         let agg = relay.prepare_tx(&mut d) && use_vht.is_some();
         let r = match use_vht {
-            // 낮춘 속도를 받지 않은(신호가 센) 상대에게 가는 데이터는 HE로.
+            // Data to a peer whose rate wasn't lowered (a strong signal) goes as HE.
             Some(rv) if !pure && v.is_some_and(|v| (v.nss, v.mcs) == (rv.nss, rv.mcs)) && he_data.is_some() => {
                 let (nss, mcs) = he_data.unwrap_or((2, 7));
                 TxRate::he(nss, mcs, bw_code, true, true)
@@ -2156,7 +2187,7 @@ fn tx_loop(
         if agg {
             relay.stats.tx_agg.fetch_add(1, Relaxed);
         }
-        // N번째 유니캐스트 데이터 프레임마다 확인되었는지 펌웨어에 묻습니다.
+        // Asks the firmware whether every Nth unicast data frame was acknowledged.
         let mut report = None;
         if unicast_data && report_every > 0 {
             rpt_count.set(rpt_count.get() + 1);
@@ -2183,7 +2214,7 @@ fn tx_loop(
                     std::thread::yield_now();
                     continue;
                 }
-                // PPDU가 끝나거나 조용한 시간, 잡아 두는 한도가 될 때까지.
+                // Until a PPDU ends, or the quiet time or the holding limit is reached.
                 relay.eof_wanted.store(true, SeqCst);
                 if relay.eof_ns.load(SeqCst) <= released_ns {
                     let quiet = relay.last_rx_ns.load(Relaxed) + relay.ack_quiet_us * 1000 - now_ns();
@@ -2257,7 +2288,8 @@ fn tx_loop(
             }
             Ok((n, _)) => {
                 if n == 4 && buf[0] == 3 {
-                    // 호스트가 같은 80 MHz 안의 다른 주 채널로 옮기라고: 그 전에 받은 프레임을 먼저 보냅니다.
+                    // The host asks to move to another primary channel in the same 80 MHz: frames
+                    // received before that go out first.
                     if let Some((d, r, na)) = merge.take().map(merged) {
                         air(&mut pool, &d, r, na, vht, false);
                     }
@@ -2275,7 +2307,7 @@ fn tx_loop(
                     }
                     match ack.filter(|_| ack_quiet_us > 0) {
                         Some(ackno) => {
-                            // 누적: 더 앞선 쪽을 남깁니다.
+                            // Cumulative: keep the one further ahead.
                             let newer = pend.as_ref().is_none_or(|p| ackno.wrapping_sub(p.3) as i32 >= 0);
                             if pend.is_some() {
                                 relay.stats.ack_merged.fetch_add(1, Relaxed);
@@ -2297,8 +2329,8 @@ fn tx_loop(
                                 ack_latency(relay, &relay.ack_air_us);
                             }
                             let dst: [u8; 6] = f[4..10].try_into().unwrap();
-                            // 순수 ACK가 아닌 큰 QoS 데이터(TID 0, +HTC 없음, 아직 A-MSDU 아님)를 A-MSDU를
-                            // 받는 Block Ack 합의 안의 유니캐스트 상대에게.
+                            // Large QoS data that isn't a pure ACK (TID 0, no +HTC, not an A-MSDU
+                            // yet), to a unicast peer whose Block Ack agreement allows A-MSDUs.
                             let mergeable = amsdu_max > 0
                                 && relay.tx_ba
                                 && ack.is_none()
@@ -2309,7 +2341,8 @@ fn tx_loop(
                                 && f[24] & 0x8f == 0
                                 && relay.amsdu_ok(&dst);
                             if mergeable {
-                                // 서브프레임: DA, SA, 길이(빅 엔디언), 페이로드, 다음 것 앞은 4바이트 경계.
+                                // A subframe: DA, SA, length (big endian), payload, and padding to
+                                // 4 bytes before the next.
                                 let payload = &f[26..];
                                 let fits = merge.as_ref().is_some_and(|(m, d, k, ..)| {
                                     *d == dst && *k < 8 && 26 + (m.len() - 26).next_multiple_of(4) + 14 + payload.len() <= amsdu_max
@@ -2344,7 +2377,7 @@ fn tx_loop(
                         }
                     }
                 }
-                // 이미 기다리는 프레임은 이번 묶음에 합쳐 무선이 한꺼번에 받게 합니다.
+                // Frames already waiting join this batch, so that the radio gets them all at once.
                 if pool.len() < BATCH && pending(&relay.sock) {
                     continue;
                 }
@@ -2386,7 +2419,8 @@ const TAKEN_AGAIN: Duration = Duration::from_millis(50);
 mod tests {
     use super::*;
 
-    /// 802.11 수신 재정렬이 BAR를 받는 규칙: 창 시작보다 1..2048 앞이면 그리로 옮김.
+    /// The rule by which 802.11 receive reordering takes a BAR: 1..2048 ahead of the window start,
+    /// it moves there.
     fn take_bar(win: u16, ssn: u16) -> u16 {
         if (1..2048).contains(&(ssn.wrapping_sub(win) & 0xfff)) {
             ssn
@@ -2403,7 +2437,7 @@ mod tests {
                 let (mid, to) = far_bars(ssn, next).unwrap();
                 let win = take_bar(take_bar(ssn, mid), to);
                 assert_eq!(win, to, "ssn {ssn} gap {gap}");
-                // 우리 다음 프레임은 상대 창 안 (앞쪽 절반).
+                // Our next frame is inside the peer's window (in the half ahead).
                 assert_eq!(next.wrapping_sub(win) & 0xfff, WIN as u16);
             }
         }

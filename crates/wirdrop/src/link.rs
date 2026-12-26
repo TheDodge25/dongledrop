@@ -1,4 +1,4 @@
-//! AWDL 링크: 무선, 자기 스레드에서 도는 owly 노드, 그리고 awdl0.
+//! The AWDL link: the radio, owly's node on its own thread, and the TCP/IP stack.
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
@@ -23,14 +23,14 @@ pub const AIR_IN_FLIGHT: u64 = 128;
 
 #[derive(Debug, Clone)]
 pub struct LinkConfig {
-    /// 상대에게 보이는 AWDL 호스트 이름.
+    /// The AWDL host name peers see.
     pub name: String,
-    /// 우리 AWDL 주소: 유니캐스트, 로컬 관리 주소, 실행이 바뀌어도 유지
-    /// ([crate::identity::State::awdl_mac] 참고).
+    /// Our AWDL address: unicast, locally administered, and the same from one run to the next (see
+    /// [crate::identity::State::awdl_mac]).
     pub mac: [u8; 6],
     /// The AWDL channel to start on ([DEFAULT_CHANNEL]).
     pub channel: u8,
-    /// WinUSB에 묶인 Realtek USB 어댑터를 맡는 usbfwd 자식 프로세스.
+    /// The child process usbfwd, which drives the USB adapter.
     pub usbfwd: UsbfwdOptions,
     pub tuning: Tuning,
     pub mtu: u32,
@@ -79,7 +79,7 @@ impl Interface {
     }
 }
 
-/// 돌고 있는 링크. 버리면 awdl0을 내리고 어댑터를 놓아 줍니다.
+/// A running link. Dropping it takes the link down and lets go of the adapter.
 pub struct Link {
     node: Option<Running>,
     usbfwd: Option<Usbfwd>,
@@ -93,8 +93,8 @@ pub struct Link {
 }
 
 impl Link {
-    /// 링크를 올립니다. awdl0을 만들고 USB 어댑터를 올리는 동안(나란히, 몇 초) 막히므로 블로킹
-    /// 스레드(tokio::task::spawn_blocking)에서 부르세요. awdl0 때문에 관리자 권한이 필요합니다.
+    /// Brings the link up. It blocks while the USB adapter starts (a few seconds), so call it on a
+    /// blocking thread (tokio::task::spawn_blocking).
     pub fn start(cfg: LinkConfig) -> io::Result<Link> {
         let mut awdl = awdl_config(cfg.mac, &cfg.name, cfg.channel, &cfg.tuning)?;
         if cfg.tuning.follow_channels && cfg.usbfwd.bandwidth_mhz == 80 {
@@ -146,9 +146,6 @@ impl Link {
         let node = driver::spawn(
             awdl,
             move || {
-                // AWDL 노드는 받은 세그먼트를 모두 호스트 패킷으로, TCP ACK를 모두 프레임으로
-                // 바꿉니다. 평범한 일보다 먼저 하게 해, 바쁜 PC에서도 보내는 쪽 창이 기다리지 않게
-                // 합니다.
                 raise_thread();
                 Ok((air, netif))
             },
@@ -177,12 +174,12 @@ impl Link {
         self.interface.clone()
     }
 
-    /// 유효한 AWDL 상대들. 오고 갈 때마다 바뀝니다.
+    /// The valid AWDL peers. Changes whenever one comes or goes.
     pub fn peers(&self) -> watch::Receiver<Vec<PeerInfo>> {
         self.peers.clone()
     }
 
-    /// 링크가 스스로 멈췄다면 그 까닭: 노드가 실패했거나 usbfwd가 끝났습니다.
+    /// Why the link stopped by itself, if it did: the node failed, or usbfwd ended.
     pub fn check(&mut self) -> Option<String> {
         if let Some(why) = self.failed.borrow().clone() {
             return Some(why);
@@ -220,7 +217,8 @@ impl Link {
         0
     }
 
-    /// 노드를 멈추고 awdl0을 내리고 어댑터를 놓아 줍니다. 몇 초까지 막힙니다.
+    /// Stops the node, takes the link down and lets go of the adapter. Blocks for up to a few
+    /// seconds.
     pub fn stop(self) {}
 }
 
@@ -237,8 +235,9 @@ impl Drop for Link {
     }
 }
 
-/// AWDL 노드는 받은 세그먼트를 모두 호스트 패킷으로, TCP ACK를 모두 프레임으로 바꿉니다. 평범한 일보다
-/// 먼저 하게 해, 바쁜 기기에서도 보내는 쪽 창이 기다리지 않게 합니다.
+/// The AWDL node turns every received segment into a packet for the stack, and every TCP ACK into a
+/// frame. Puts it ahead of ordinary work, so that the sender's window doesn't wait on a busy
+/// device.
 fn raise_thread() {
     // nice -10 if allowed; ignored if not.
     // SAFETY: plain calls on the calling thread.

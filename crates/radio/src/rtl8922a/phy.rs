@@ -1,6 +1,7 @@
-//! BB/RF 초기화: 펌웨어 파일의 PHY 표(BB_REG, RADIO_A/B, RF_NCTL)를 칩의 RFE 종류와 컷에 맞는 갈래로
-//! 골라 씁니다 (rtw89_phy_init_reg, rtw89_phy_init_bb_reg, rtw89_phy_init_rf_reg, rtw8922a_bb_postinit,
-//! rtw89_phy_preinit_rf_nctl_be). RFE 종류는 eFuse의 RF 논리 블록에 있습니다.
+//! Setting up BB and RF: writes the firmware file's PHY tables (BB_REG, RADIO_A/B, RF_NCTL),
+//! choosing the branches for the chip's RFE type and cut (rtw89_phy_init_reg,
+//! rtw89_phy_init_bb_reg, rtw89_phy_init_rf_reg, rtw8922a_bb_postinit,
+//! rtw89_phy_preinit_rf_nctl_be). The RFE type is in the eFuse's logical RF block.
 use std::io;
 use std::thread::sleep;
 use std::time::Duration;
@@ -9,39 +10,42 @@ use super::fw;
 use super::generated::regs::*;
 use super::{Rtl8922a, put};
 
-/// BE 세대 BB 레지스터의 주소 공간 (rtw89_phy_gen_be.cr_base).
+/// The address space of a BE chip's BB registers (rtw89_phy_gen_be.cr_base).
 pub(super) const PHY_CR_BASE: u32 = 0x20000;
-/// rtw8922a: RF 경로마다 직접 쓰는 주소 (rf_base_addr).
+/// rtw8922a: the address for writing each RF path directly (rf_base_addr).
 const RF_BASE_ADDR: [u32; 2] = [0xe000, 0xf000];
-/// A-die RF 레지스터를 쓰는 HWSI 자리 (rtw89_phy_write_full_rf_v2_a).
+/// The HWSI for writing the A-die's RF registers (rtw89_phy_write_full_rf_v2_a).
 const HWSI_IDLE: [u32; 2] = [0x2c24, 0x2d24];
 const HWSI_WRITE: [u32; 2] = [0x2ae0, 0x2be0];
-/// A-die RF 레지스터를 읽는 HWSI 자리 (rtw89_phy_read_full_rf_v2_a).
+/// The HWSI for reading the A-die's RF registers (rtw89_phy_read_full_rf_v2_a).
 const HWSI_READ: [u32; 2] = [0x2adc, 0x2bdc];
 pub(super) const RFREG_MASK: u32 = 0xfffff;
-/// 읽기에 실패한 RF 값 (INV_RF_DATA).
+/// The value of an RF read that failed (INV_RF_DATA).
 pub(super) const INV_RF_DATA: u32 = 0xffff_ffff;
 const RF_ADDR_ADSEL: u32 = 1 << 16;
 const BYPASS_CR_DATA: u32 = 0xbabe_cafe;
-/// RF 표에서 펌웨어에도 알려 줄 쓰기의 한 쪽 크기와 쪽 수 (RTW89_H2C_RF_PAGE_*).
+/// Writes of the RF table that the firmware is told about too: how many in a page, and how many
+/// pages (RTW89_H2C_RF_PAGE_*).
 const RF_PAGE_SIZE: usize = 500;
 const RF_PAGE_NUM: usize = 3;
-/// eFuse: 물리 크기, 보안 영역 다음부터 시작, RF 논리 블록 (rtw8922a_efuse_blocks).
+/// The eFuse: its physical size, starting after the secure area, and the logical RF block
+/// (rtw8922a_efuse_blocks).
 const EFUSE_PHY_SIZE: u32 = 0x1300;
 const EFUSE_SEC_CTRL_SIZE: usize = 4;
 const EFUSE_RF_PAGE: u32 = 1;
 const EFUSE_RF_SIZE: usize = 0x240;
-/// struct rtw8922a_efuse 안의 자리.
+/// Places in struct rtw8922a_efuse.
 const EFUSE_XTAL_K: usize = 0xb9;
 const EFUSE_RFE_TYPE: usize = 0xca;
 
-/// BB 이득 표의 갈래 수 (rtw89_phy_bb_gain_info_be): 이득 대역 12, 대역폭 묶음 2, 경로 2.
+/// The BB gain table's branches (rtw89_phy_bb_gain_info_be): 12 gain bands, 2 bandwidth groups, 2
+/// paths.
 const GAIN_BANDS: usize = 12;
 const LNA_GAIN_NUM: usize = 7;
 const TIA_GAIN_NUM: usize = 2;
 
-/// 펌웨어의 BB_GAIN 표에서 읽은 수신 이득 보정값 (rtw89_phy_bb_gain_info_be). 채널을 바꿀 때
-/// 그 대역의 값을 BB에 씁니다 ([Rtl8922a::set_channel]).
+/// Receive gain corrections from the firmware's BB_GAIN table (rtw89_phy_bb_gain_info_be). When the
+/// channel changes, those for its band go into the BB ([Rtl8922a::set_channel]).
 #[derive(Default)]
 pub(super) struct BbGain {
     pub lna: [[[[i8; LNA_GAIN_NUM]; 2]; 2]; GAIN_BANDS],
@@ -54,14 +58,14 @@ pub(super) struct BbGain {
     pub rpl160: [[[i8; 8]; 2]; GAIN_BANDS],
 }
 
-/// data의 아래 바이트부터 차례로 dst에 넣습니다.
+/// Puts the bytes of `data` into `dst`, the lowest first.
 fn fill_bytes(dst: &mut [i8], data: u32) {
     for (i, d) in dst.iter_mut().enumerate() {
         *d = (data >> (8 * i)) as u8 as i8;
     }
 }
 
-/// PHY 표의 조건 줄 (phy.h).
+/// Condition lines of a PHY table (phy.h).
 const PHY_HEADLINE_VALID: u32 = 0xf;
 const PHY_COND_BRANCH_IF: u32 = 0x8;
 const PHY_COND_BRANCH_ELIF: u32 = 0x9;
@@ -74,14 +78,15 @@ fn phy_compare(rfe: u32, cv: u32) -> u32 {
     (rfe << 16) | cv
 }
 
-/// PHY 1 사본의 주소 (rtw89_phy0_phy1_offset_be): 정해진 페이지만 0x1000 위.
+/// The address of PHY 1's copy (rtw89_phy0_phy1_offset_be): 0x1000 higher, for certain pages only.
 pub(super) fn phy1(addr: u32) -> u32 {
     let page = addr >> 8;
     let shifted = matches!(page, 0x4..=0xf | 0x20..=0x2b | 0x40..=0x4f | 0x60..=0x6f | 0xe4..=0xe5 | 0xe8..=0xed);
     addr + if shifted { 0x1000 } else { 0 }
 }
 
-/// 표에서 칩(rfe, cv)에 맞는 머리 줄을 고릅니다 (rtw89_phy_sel_headline). (머리 줄 수, 고른 줄의 대상).
+/// Picks the table's headline for the chip (rfe, cv) (rtw89_phy_sel_headline). Returns (the number
+/// of headlines, the target of the one picked).
 fn select_headline(regs: &[(u32, u32)], rfe: u32, cv: u32) -> io::Result<(usize, u32)> {
     let n = regs.iter().take_while(|(a, _)| a >> 28 == PHY_HEADLINE_VALID).count();
     if n == 0 {
@@ -103,7 +108,7 @@ fn select_headline(regs: &[(u32, u32)], rfe: u32, cv: u32) -> io::Result<(usize,
     Err(io::Error::other(format!("PHY table has no branch for RFE {rfe} cv {cv}")))
 }
 
-/// 표를 읽어 칩에 맞는 줄만 f에 넘깁니다 (rtw89_phy_init_reg).
+/// Reads a table and passes only the lines for this chip to `f` (rtw89_phy_init_reg).
 fn walk(regs: &[(u32, u32)], rfe: u32, cv: u32, mut f: impl FnMut(u32, u32) -> io::Result<()>) -> io::Result<()> {
     let (n, cfg_target) = select_headline(regs, rfe, cv)?;
     let (mut target, mut matched, mut found) = (0, true, false);
@@ -135,7 +140,8 @@ fn walk(regs: &[(u32, u32)], rfe: u32, cv: u32, mut f: impl FnMut(u32, u32) -> i
     Ok(())
 }
 
-/// 요소 본문의 (주소, 값) 쌍 (rtw89_build_phy_tbl_from_elm; 본문 앞 8바이트는 reg2 머리말).
+/// The (address, value) pairs in an element's body (rtw89_build_phy_tbl_from_elm; its first 8 bytes
+/// are a reg2 header).
 fn regs_of(e: &fw::Element) -> Vec<(u32, u32)> {
     e.body
         .as_chunks::<8>()
@@ -150,7 +156,8 @@ fn regs_of(e: &fw::Element) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// 펌웨어 파일의 PHY 표. 같은 번호의 요소가 여럿이면 첫 것 (rtw89_build_phy_tbl_from_elm).
+/// A PHY table from the firmware file: the first, if several elements have this number
+/// (rtw89_build_phy_tbl_from_elm).
 fn phy_table(elements: &[fw::Element], id: u32) -> io::Result<Vec<(u32, u32)>> {
     elements
         .iter()
@@ -160,7 +167,7 @@ fn phy_table(elements: &[fw::Element], id: u32) -> io::Result<Vec<(u32, u32)>> {
 }
 
 impl Rtl8922a {
-    // BB 레지스터 (rtw89_phy_write32 등: 주소 + PHY_CR_BASE).
+    // BB registers (rtw89_phy_write32 and the like: address + PHY_CR_BASE).
     pub fn pr32(&self, a: u32) -> io::Result<u32> {
         self.r32(a + PHY_CR_BASE)
     }
@@ -180,7 +187,7 @@ impl Rtl8922a {
         self.clr32(a + PHY_CR_BASE, bits)
     }
 
-    /// RF 레지스터 쓰기 (rtw89_phy_write_rf_v2). mask가 전체가 아니면 읽어서 고쳐 씁니다.
+    /// Writes an RF register (rtw89_phy_write_rf_v2). Unless `mask` is all of it, reads it first.
     pub(super) fn write_rf(&self, path: usize, addr: u32, mask: u32, data: u32) -> io::Result<()> {
         if addr & RF_ADDR_ADSEL != 0 {
             self.pw32_mask(RF_BASE_ADDR[path] + ((addr & 0xff) << 2), mask & RFREG_MASK, data)?;
@@ -198,7 +205,7 @@ impl Rtl8922a {
         self.pw32(HWSI_WRITE[path], put(0, B_HWSI_DATA_ADDR, addr) | put(0, B_HWSI_DATA_VAL, val))
     }
 
-    /// RF 레지스터 읽기 (rtw89_phy_read_rf_v2).
+    /// Reads an RF register (rtw89_phy_read_rf_v2).
     pub(super) fn read_rf(&self, path: usize, addr: u32, mask: u32) -> io::Result<u32> {
         let v = if addr & RF_ADDR_ADSEL != 0 {
             self.pr32(RF_BASE_ADDR[path] + ((addr & 0xff) << 2))? & RFREG_MASK
@@ -208,7 +215,7 @@ impl Rtl8922a {
         Ok((v & mask) >> mask.trailing_zeros())
     }
 
-    /// A-die RF 레지스터 전체 읽기 (rtw89_phy_read_full_rf_v2_a).
+    /// Reads a whole RF register of the A-die (rtw89_phy_read_full_rf_v2_a).
     fn read_rf_hwsi(&self, path: usize, addr: u32) -> io::Result<u32> {
         let (ctl, val) = (HWSI_READ[path], HWSI_IDLE[path]);
         self.pw32_mask(ctl, B_HWSI_ADD_CTL_MASK, 0x1)?;
@@ -221,7 +228,8 @@ impl Rtl8922a {
         out
     }
 
-    /// eFuse RF 논리 블록 (rtw89_parse_efuse_map_be의 RF 부분, rtw89_eeprom_parser_be).
+    /// The eFuse's logical RF block (the RF part of rtw89_parse_efuse_map_be,
+    /// rtw89_eeprom_parser_be).
     pub fn efuse_rf_map(&self) -> io::Result<Vec<u8>> {
         let phy = self.efuse_read(0, EFUSE_PHY_SIZE)?;
         let mut log = vec![0xffu8; EFUSE_RF_SIZE];
@@ -254,28 +262,29 @@ impl Rtl8922a {
         Ok(log)
     }
 
-    /// BB와 RF를 초기화합니다 (rtw89_core_start의 BB/RF 부분). [Rtl8922a::mac_init] 다음에.
+    /// Sets up BB and RF (the BB/RF part of rtw89_core_start). After [Rtl8922a::mac_init].
     pub fn phy_init(&mut self, file: &[u8]) -> io::Result<()> {
         let elements = fw::elements(file)?;
         let table = |id: u32| phy_table(&elements, id);
         let (rfe, cv) = (self.rfe as u32, self.cv as u32);
 
-        // rtw89_phy_init_bb_reg: BB 표를 PHY 0과 PHY 1에, 이득 표 (init_txpwr_unit과 bb_reset은 8922A에서
-        // 비어 있음).
+        // rtw89_phy_init_bb_reg: the BB table into PHY 0 and PHY 1, then the gain table
+        // (init_txpwr_unit and bb_reset are empty for the 8922A).
         let bb = table(fw::ELM_BB_REG)?;
         walk(&bb, rfe, cv, |a, d| self.config_bb_reg(a, d))?;
         walk(&bb, rfe, cv, |a, d| self.config_bb_reg(if a >= 0x100 { phy1(a) } else { a }, d))?;
         let mut gain = Box::<BbGain>::default();
         walk(&table(fw::ELM_BB_GAIN)?, rfe, cv, |a, d| self.config_bb_gain(&mut gain, a, d))?;
         self.gain = gain;
-        // rtw8922a_bb_postinit(PHY 0), 그다음 PHY 1. rtw89_phy_set_phy_regs는 두 PHY에 다 씁니다.
+        // rtw8922a_bb_postinit(PHY 0), then PHY 1. rtw89_phy_set_phy_regs writes to both PHYs.
         self.set32(R_BE_FEN_RST_ENABLE, B_BE_BOOT_RDY0)?;
         for phy in 0..2 {
             self.set32(R_BE_FEN_RST_ENABLE, if phy == 0 { B_BE_FEN_BBPLAT_RSTB } else { B_BE_FEN_BB1PLAT_RSTB })?;
             self.bb_postinit(phy)?;
         }
 
-        // rtw89_phy_init_rf_reg: 경로마다 RF 표를 쓰고, 0x100 이상 주소는 펌웨어에도 쪽으로 알립니다.
+        // rtw89_phy_init_rf_reg: writes each path's RF table, and tells the firmware, in pages,
+        // about addresses from 0x100 up.
         self.init_rf_reg(&elements, rfe, cv)
     }
 
@@ -338,7 +347,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// rtw89_phy_init_rf_nctl: rtw89_phy_preinit_rf_nctl_be, 그리고 NCTL 표.
+    /// rtw89_phy_init_rf_nctl: rtw89_phy_preinit_rf_nctl_be, then the NCTL table.
     pub(super) fn init_rf_nctl(&self, file: &[u8]) -> io::Result<()> {
         let elements = fw::elements(file)?;
         let (rfe, cv) = (self.rfe as u32, self.cv as u32);
@@ -374,7 +383,8 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// rtw89_phy_config_bb_gain_be: 대부분은 표에 담아 두고, 종류 15만 BB에 바로 씁니다.
+    /// rtw89_phy_config_bb_gain_be: keeps most of it in the table, and writes only type 15 straight
+    /// to the BB.
     fn config_bb_gain(&self, g: &mut BbGain, addr: u32, data: u32) -> io::Result<()> {
         let (kind, path_bw, band, cfg) = (addr as u8, (addr >> 8) as u8, (addr >> 16) as u8 as usize, (addr >> 24) as u8);
         let (bw, path) = ((path_bw >> 4) as usize, (path_bw & 0xf) as usize);
@@ -385,7 +395,8 @@ impl Rtl8922a {
             (0, 0) => fill_bytes(&mut g.lna[band][bw][path][..4], data),
             (0, 1) => fill_bytes(&mut g.lna[band][bw][path][4..], data),
             (0, 2) => fill_bytes(&mut g.tia[band][bw][path], data),
-            // 종류의 위 4비트가 대역폭 (RTW89_CMAC_BW_*), 160 MHz는 아래 4비트가 반쪽.
+            // The top 4 bits of the type are the bandwidth (RTW89_CMAC_BW_*), and at 160 MHz the
+            // low 4 bits say which half.
             (1, k) => match k >> 4 {
                 0 => g.rpl20[band][path][0] = data as u8 as i8,
                 1 => fill_bytes(&mut g.rpl40[band][path], data),
@@ -406,7 +417,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// rtw89_phy_config_bb_reg: 0xf9-0xfe는 기다림, 나머지는 BB 레지스터 쓰기.
+    /// rtw89_phy_config_bb_reg: 0xf9 to 0xfe are waits, the rest are writes to BB registers.
     fn config_bb_reg(&self, addr: u32, data: u32) -> io::Result<()> {
         match addr {
             0xfe => sleep(Duration::from_millis(50)),
@@ -421,7 +432,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// eFuse RF 블록에서 RFE 종류와 크리스털 보정값을 읽어 둡니다.
+    /// Reads the RFE type and the crystal trim from the eFuse's RF block.
     pub fn read_efuse_rf(&mut self) -> io::Result<()> {
         let map = self.efuse_rf_map()?;
         self.rfe = map[EFUSE_RFE_TYPE];

@@ -1,4 +1,4 @@
-//! tools/gen_rtw88.py가 rtw88에서 생성한 표와 레지스터 정의.
+//! Tables and register definitions generated from rtw88 by tools/gen_rtw88.py.
 pub mod pwrseq;
 pub mod regs;
 pub mod tables;

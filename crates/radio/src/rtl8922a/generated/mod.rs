@@ -1,2 +1,2 @@
-//! tools/gen_rtw89.py가 rtw89에서 생성한 레지스터 정의.
+//! Register definitions generated from rtw89 by tools/gen_rtw89.py.
 pub mod regs;

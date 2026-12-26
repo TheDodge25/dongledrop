@@ -708,7 +708,7 @@ async fn send(args: &Args, open: Option<OpenFiles>, link: &mut Link, identity: &
     };
     let send = discovery.send(&target, &payload, Some(tx));
     tokio::pin!(send);
-    // 멈춤 파일과 끊긴 링크도 올리기를 끝냅니다.
+    // The stop file and a broken link end an upload too.
     let outcome = loop {
         tokio::select! {
             r = &mut send => break r?,

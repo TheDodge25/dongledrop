@@ -1,7 +1,7 @@
-//! 송신 출력: 펌웨어 파일의 속도별 출력 표와 지역별 한도 표를 채널에 맞춰 MAC에 씁니다
-//! (rtw89_fw_recognize_txpwr_from_elm, rtw89_phy_set_txpwr_byrate/offset/limit/limit_ru_be,
-//! rtw8922a_set_txpwr_diff/ref/sar_diff, rtw8922a_set_tx_shape). 표 값은 0.25 dB(RF 단위), MAC은
-//! 0.5 dB 단위입니다.
+//! Transmit power: writes the firmware file's tables of power by rate and of regional limits into
+//! the MAC, for the channel in use (rtw89_fw_recognize_txpwr_from_elm,
+//! rtw89_phy_set_txpwr_byrate/offset/limit/limit_ru_be, rtw8922a_set_txpwr_diff/ref/sar_diff,
+//! rtw8922a_set_tx_shape). The tables are in 0.25 dB (RF units), the MAC in 0.5 dB.
 use std::collections::HashMap;
 use std::io;
 
@@ -24,32 +24,36 @@ const RS_HEDCM: u8 = 3;
 const RS_OFFSET: u8 = 4;
 const REGD_WW: u8 = 0;
 const REGD_NUM: u8 = 16;
-/// RTW89_REG_6GHZ_POWER_VLP: 공유기 없이 기기끼리 쓰는 가장 낮은 등급.
+/// RTW89_REG_6GHZ_POWER_VLP: the lowest class, for devices that talk to each other without an
+/// access point.
 const REG6_VLP: u8 = 0;
-/// RTW89_SAR_TXPWR_MAC_MAX: SAR 설정이 없을 때.
+/// RTW89_SAR_TXPWR_MAC_MAX: when no SAR is set.
 const SAR_MAC_MAX: i8 = 63;
-/// rtw8922a: 송신 출력 기준과 TSSI 기본값.
+/// rtw8922a: the transmit power reference and the TSSI default.
 const TSSI_K_BASE: u32 = 0x12;
 
-/// 속도별 출력 표 한 칸의 자리: (대역, 폭, 속도 묶음, OFDMA, NSS, 색인).
+/// A place in the table of power by rate: (band, width, rate section, OFDMA, NSS, index).
 type ByrKey = (u8, u8, u8, u8, u8, u8);
-/// 한도 표 한 칸: (대역, 폭, 송신 경로 수, 속도 묶음, 빔포밍, 규제, 6 GHz 등급, 채널 색인).
+/// A place in the limit table: (band, width, transmit paths, rate section, beamforming, regulation,
+/// 6 GHz class, channel index).
 type LmtKey = (u8, u8, u8, u8, u8, u8, u8, u8);
-/// RU 한도 표 한 칸: (대역, RU, 송신 경로 수, 규제, 6 GHz 등급, 채널 색인).
+/// A place in the RU limit table: (band, RU, transmit paths, regulation, 6 GHz class, channel
+/// index).
 type RuKey = (u8, u8, u8, u8, u8, u8);
 
-/// 펌웨어에서 읽은 송신 출력 표들.
+/// The transmit power tables read from the firmware.
 #[derive(Default)]
 pub struct TxPowerTables {
     byr: HashMap<ByrKey, i8>,
     lmt: HashMap<LmtKey, i8>,
     lmt_ru: HashMap<RuKey, i8>,
     tx_shape: HashMap<(u8, u8, u8, u8), u8>,
-    /// 나라 (ISO 3166 두 글자) → 대역별 규제 (2.4, 5, 6 GHz).
+    /// Country (two letters, ISO 3166) → each band's regulation (2.4, 5, 6 GHz).
     regd: HashMap<[u8; 2], [u8; 3]>,
 }
 
-/// rtw89_fw_recognize_txpwr_from_elm: 우리 A-die에 맞고 RFE 종류가 같은 마지막 요소, 없으면 기본(RFE 0).
+/// rtw89_fw_recognize_txpwr_from_elm: the last element for our A-die with the same RFE type, else
+/// the default (RFE 0).
 fn pick<'a>(elements: &'a [fw::Element<'a>], id: u32, aid: u16, rfe: u8) -> Option<&'a fw::Element<'a>> {
     let mut chosen: Option<&fw::Element> = None;
     for e in elements.iter().filter(|e| e.id == id && (e.aid == 0 || e.aid == aid)) {
@@ -61,8 +65,8 @@ fn pick<'a>(elements: &'a [fw::Element<'a>], id: u32, aid: u16, rfe: u8) -> Opti
     chosen
 }
 
-/// 요소의 항목들 (ent_sz 바이트씩). 우리가 아는 크기보다 긴 항목은 남은 바이트가 0일 때만 받습니다
-/// (__fw_txpwr_entry_acceptable).
+/// An element's entries (ent_sz bytes each). Takes entries longer than we know only if the extra
+/// bytes are 0 (__fw_txpwr_entry_acceptable).
 fn entries<'a>(e: &'a fw::Element<'a>, size: usize) -> impl Iterator<Item = Vec<u8>> + 'a {
     let ent_sz = e.head[3] as usize;
     let n = u32::from_le_bytes(e.head[4..8].try_into().unwrap()) as usize;
@@ -101,7 +105,7 @@ fn ch_idx(band: Band, ch: u8) -> u8 {
     }
 }
 
-/// RF 단위(0.25 dB) → MAC 단위(0.5 dB) (rtw89_phy_txpwr_rf_to_mac).
+/// RF units (0.25 dB) → MAC units (0.5 dB) (rtw89_phy_txpwr_rf_to_mac).
 fn rf_to_mac(v: i8) -> i8 {
     v >> 1
 }
@@ -111,7 +115,7 @@ fn pack(v: &[i8]) -> u32 {
 }
 
 impl TxPowerTables {
-    /// 펌웨어 파일에서 이 칩(aid, RFE 종류)의 표를 읽습니다.
+    /// Reads this chip's tables (for its aid and RFE type) from the firmware file.
     pub fn load(file: &[u8], aid: u16, rfe: u8) -> io::Result<TxPowerTables> {
         let elements = fw::elements(file)?;
         let mut t = TxPowerTables::default();
@@ -155,7 +159,8 @@ impl TxPowerTables {
                 t.tx_shape.insert((v[0], v[1], v[2], v[4]), v[3]);
             }
         }
-        // REGD 요소는 머리말이 rsvd0..2, ent_sz, num_ents라 같은 자리에서 읽힙니다.
+        // The REGD element's header is rsvd0..2, ent_sz, num_ents, so it reads from the same
+        // places.
         if let Some(e) = elements.iter().rfind(|e| e.id == ELM_REGD) {
             // rtw89_fw_regd_entry: alpha2[2], rule_2ghz, rule_5ghz, rule_6ghz, fmap(4)
             for v in entries(e, 9) {
@@ -166,22 +171,23 @@ impl TxPowerTables {
         Ok(t)
     }
 
-    /// 나라에 맞는 대역별 규제 (모르는 나라는 세계 공통).
+    /// Each band's regulation for a country (worldwide for one it doesn't know).
     pub fn regd_of(&self, country: Option<[u8; 2]>) -> [u8; 3] {
         country
             .and_then(|c| self.regd.get(&c.map(|b| b.to_ascii_uppercase())).copied())
             .unwrap_or([REGD_WW; 3])
     }
 
-    /// rtw89_phy_read_txpwr_byrate (MAC 단위).
+    /// rtw89_phy_read_txpwr_byrate (in MAC units).
     fn byrate(&self, band: Band, bw: u8, rs: u8, ofdma: u8, nss: u8, idx: u8) -> i8 {
         let band = if rs == RS_CCK { Band::G2 } else { band };
         let (o, n) = if matches!(rs, RS_MCS | RS_HEDCM) { (ofdma, nss) } else { (0, 0) };
         rf_to_mac(self.byr.get(&(band as u8, bw, rs, o, n, idx)).copied().unwrap_or(0))
     }
 
-    /// rtw89_phy_read_txpwr_limit (MAC 단위, SAR 없음): 그 나라 값, 없으면 세계 공통 값.
-    #[allow(clippy::too_many_arguments)] // 펌웨어 표의 열쇠 그대로
+    /// rtw89_phy_read_txpwr_limit (in MAC units, without SAR): the country's value, else the
+    /// worldwide one.
+    #[allow(clippy::too_many_arguments)] // the firmware table's keys, as they are
     fn limit(&self, regd: &[u8; 3], band: Band, bw: u8, ntx: u8, rs: u8, bf: u8, ch: u8) -> i8 {
         let b = band as u8;
         let (ci, reg6) = (ch_idx(band, ch), REG6_VLP);
@@ -193,7 +199,7 @@ impl TxPowerTables {
         rf_to_mac(v).min(SAR_MAC_MAX)
     }
 
-    /// rtw89_phy_read_txpwr_limit_ru (MAC 단위).
+    /// rtw89_phy_read_txpwr_limit_ru (in MAC units).
     fn limit_ru(&self, regd: &[u8; 3], band: Band, ru: u8, ntx: u8, ch: u8) -> i8 {
         let b = band as u8;
         let ci = ch_idx(band, ch);
@@ -206,7 +212,8 @@ impl TxPowerTables {
     }
 }
 
-/// rtw89_byr_spec_be: (속도 묶음, OFDMA, 첫 색인, 개수, 40 MHz까지만, 1 스트림만).
+/// rtw89_byr_spec_be: (rate section, OFDMA, first index, count, up to 40 MHz only, one stream
+/// only).
 const BYR_SPEC: [(u8, u8, u8, u8, bool, bool); 8] = [
     (RS_CCK, 0, 0, 4, true, true),
     (RS_OFDM, 0, 0, 8, false, true),
@@ -219,7 +226,7 @@ const BYR_SPEC: [(u8, u8, u8, u8, bool, bool); 8] = [
 ];
 
 impl Rtl8922a {
-    /// 시험용: 이 채널에서 고른 속도들의 출력과 한도 (dBm).
+    /// For tests: the power and limits of some rates on this channel (dBm).
     pub fn txpwr_summary(&self, c: &Chan) -> Option<String> {
         let (t, regd) = self.txpwr.as_ref()?;
         let bw = c.bw as u8;
@@ -246,10 +253,12 @@ impl Rtl8922a {
         Some(s)
     }
 
-    /// 채널 c의 송신 출력을 씁니다 (rtw8922a_set_txpwr). regd는 [TxPowerTables::regd_of]에서.
+    /// Writes the transmit power for channel `c` (rtw8922a_set_txpwr). `regd` is from
+    /// [TxPowerTables::regd_of].
     pub fn set_txpwr(&self, t: &TxPowerTables, c: &Chan, regd: &[u8; 3]) -> io::Result<()> {
         let band = c.band;
-        // rtw89_phy_set_txpwr_byrate_be: 폭 20..320, 스트림 1..2마다 정해진 순서로 4개씩.
+        // rtw89_phy_set_txpwr_byrate_be: for widths 20..320 and streams 1..2, four at a time in a
+        // fixed order.
         let mut addr = R_BE_PWR_BY_RATE;
         for bw in 0..=4u8 {
             for nss in 0..=1u8 {
@@ -266,18 +275,18 @@ impl Rtl8922a {
                 }
             }
         }
-        // rtw89_phy_set_txpwr_offset_be: 방식마다 4비트 차이.
+        // rtw89_phy_set_txpwr_offset_be: a 4-bit difference for each mode.
         let off = |i: u8| (t.byrate(band, 0, RS_OFFSET, 0, 0, i) as u32) & 0xf;
         let ofst = off(4) | (off(3) << 4) | (off(2) << 8) | (off(1) << 12) | (off(0) << 16) | (off(7) << 20) | (off(6) << 24) | (off(5) << 28);
         self.w32(R_BE_PWR_RATE_OFST_CTRL, ofst)?;
-        // rtw8922a_set_tx_shape: 그 나라의 OFDM 모양이 0이 아니면 삼각 모양.
+        // rtw8922a_set_tx_shape: triangular if the country's OFDM shape isn't 0.
         let shape = t
             .tx_shape
             .get(&(band as u8, RS_OFDM, regd[band as usize], REG6_VLP))
             .copied()
             .unwrap_or(0);
         self.pw32_mask(R_BEDGE3, B_BEDGE_CFG, (shape != 0) as u32)?;
-        // rtw89_phy_set_txpwr_limit_be / _limit_ru_be: 송신 경로 수 1, 2마다 한 쪽.
+        // rtw89_phy_set_txpwr_limit_be / _limit_ru_be: one page each for 1 and 2 transmit paths.
         let mut addr = R_BE_PWR_LMT;
         for ntx in 0..=1u8 {
             for q in self.limit_page(t, regd, c, ntx).as_chunks::<4>().0 {
@@ -292,7 +301,7 @@ impl Rtl8922a {
                 addr += 4;
             }
         }
-        // rtw8922a_set_txpwr_diff (안테나 이득 보정 없음): 기준 0, TSSI 기본값.
+        // rtw8922a_set_txpwr_diff (without antenna gain correction): reference 0, TSSI default.
         for path in 0..2u32 {
             let o = path * 0x100;
             self.pw32_mask(R_TXAGC_REF_DBM_P0 + o, B_TXAGC_OFDM_REF_DBM_P0, 0)?;
@@ -300,19 +309,19 @@ impl Rtl8922a {
             self.pw32_mask(R_TSSI_K_P0 + o, B_TSSI_K_OFDM_P0, TSSI_K_BASE)?;
         }
         self.set_txpwr_ref()?;
-        // rtw8922a_set_txpwr_sar_diff: SAR 없음.
+        // rtw8922a_set_txpwr_sar_diff: no SAR.
         let sar_rf = (SAR_MAC_MAX as u32) << 1;
         self.pw32_mask(R_P0_TXPWRB_BE, B_TXPWRB_MAX_BE, sar_rf)?;
         self.pw32_mask(R_P1_TXPWRB_BE, B_TXPWRB_MAX_BE, sar_rf)
     }
 
-    /// rtw8922a_set_txpwr_ref: MAC 쪽 기준 0 dBm.
+    /// rtw8922a_set_txpwr_ref: the MAC's reference is 0 dBm.
     pub(super) fn set_txpwr_ref(&self) -> io::Result<()> {
         let v = put(put(self.r32(R_BE_PWR_REF_CTRL)?, B_BE_PWR_REF_CTRL_OFDM, 0), B_BE_PWR_REF_CTRL_CCK, 0);
         self.w32(R_BE_PWR_REF_CTRL, v)
     }
 
-    /// rtw89_phy_fill_limit_be: struct rtw89_txpwr_limit_be (76바이트) 한 쪽.
+    /// rtw89_phy_fill_limit_be: one page of struct rtw89_txpwr_limit_be (76 bytes).
     fn limit_page(&self, t: &TxPowerTables, regd: &[u8; 3], c: &Chan, ntx: u8) -> Vec<i8> {
         let (band, ch, pri) = (c.band, c.center, c.primary);
         let bf2 = |bw: u8, rs: u8, ch: u8| [t.limit(regd, band, bw, ntx, rs, 0, ch), t.limit(regd, band, bw, ntx, rs, 1, ch)];
@@ -324,7 +333,8 @@ impl Rtl8922a {
         let mut mcs80 = [[0i8; 2]; 4];
         let mut mcs160 = [[0i8; 2]; 2];
         let mut half = [[0i8; 2]; 4];
-        // 하위 20/40/80 MHz 채널들의 중심: 폭의 절반에서 시작해 4·8·16씩.
+        // The centres of the 20/40/80 MHz channels inside: from half the width, in steps of 4, 8
+        // and 16.
         let subs = |n: usize, step: i32| -> Vec<u8> { (0..n).map(|i| (ch as i32 - step * (n as i32 - 1) / 2 + step * i as i32) as u8).collect() };
         let ofdm = match c.bw {
             Bw::B20 => {
@@ -383,7 +393,7 @@ impl Rtl8922a {
         v
     }
 
-    /// rtw89_phy_fill_limit_ru_be: struct rtw89_txpwr_limit_ru_be (80바이트) 한 쪽.
+    /// rtw89_phy_fill_limit_ru_be: one page of struct rtw89_txpwr_limit_ru_be (80 bytes).
     fn limit_ru_page(t: &TxPowerTables, regd: &[u8; 3], c: &Chan, ntx: u8) -> Vec<i8> {
         let n = match c.bw {
             Bw::B20 => 1,

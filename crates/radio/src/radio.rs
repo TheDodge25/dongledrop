@@ -1,5 +1,6 @@
-//! 중계기가 쓰는 무선: 올리기, 프레임 받기, 프레임 보내기. 어댑터는 두 가지입니다: RTL8812BU/
-//! RTL8822BU(TP-Link Archer T3U Nano, rtw88에서 옮김)와 RTL8912AU(ipTIME BE6500UA, rtw89에서 옮김).
+//! The radio that the relay uses: bringing it up, receiving frames and sending them. There are two
+//! kinds of adapter: the RTL8812BU/RTL8822BU (TP-Link Archer T3U Nano, ported from rtw88) and the
+//! RTL8912AU (ipTIME BE6500UA, ported from rtw89).
 use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
@@ -14,20 +15,21 @@ use crate::rtl8822b::{RX_DESC_SIZE, Rtl8822b, TX_DESC_SIZE, checksum, power};
 use crate::rtl8922a::{self, HwRate, Rtl8922a, rx as rx89};
 use crate::usb::{Reader, Usb, UsbId};
 
-/// Realtek의 RTL8822B 펌웨어 (linux-firmware rtw88/rtw8822b_fw.bin, 수정 없이 재배포 가능).
+/// Realtek's firmware for the RTL8822B (rtw88/rtw8822b_fw.bin in linux-firmware, which may be
+/// redistributed unmodified).
 pub static FIRMWARE: &[u8] = include_bytes!("../firmware/rtw8822b_fw.bin");
 
-/// AWDL BSSID: AWDL 프레임의 주소 3.
+/// The AWDL BSSID: address 3 of AWDL frames.
 pub const AWDL_BSSID: [u8; 6] = [0x00, 0x25, 0x00, 0xff, 0x94, 0x73];
 
-/// 속도 부호의 수: 0-3 CCK, 4-11 OFDM, 12-43 HT MCS0-31, 44-83 VHT 1-4스트림 MCS0-9,
-/// 84-107 HE 1-2스트림 MCS0-11 ([rate_name]).
+/// The number of rate codes: 0-3 CCK, 4-11 OFDM, 12-43 HT MCS0-31, 44-83 VHT with 1 to 4 streams at
+/// MCS0-9, 84-107 HE with 1 or 2 streams at MCS0-11 ([rate_name]).
 pub const RATE_CODES: usize = 108;
 const HT_BASE: u8 = 12;
 const VHT_BASE: u8 = 44;
 const HE_BASE: u8 = 84;
 
-/// 속도 부호의 이름.
+/// The name of a rate code.
 pub fn rate_name(code: u8) -> String {
     const LEGACY: [&str; 12] = ["1M", "2M", "5.5M", "11M", "6M", "9M", "12M", "18M", "24M", "36M", "48M", "54M"];
     match code {
@@ -39,7 +41,7 @@ pub fn rate_name(code: u8) -> String {
     }
 }
 
-/// 속도 부호의 공간 스트림 수 (HT·VHT·HE만).
+/// The spatial streams of a rate code (HT, VHT and HE only).
 pub fn rate_streams(code: u8) -> Option<u8> {
     match code {
         HT_BASE..=43 => Some((code - HT_BASE) / 8 + 1),
@@ -49,14 +51,15 @@ pub fn rate_streams(code: u8) -> Option<u8> {
     }
 }
 
-/// RTL8922A 수신 서술자의 속도(rtw89 v1: 10..8 방식, 7..5 NSS-1, 4..0 MCS) → 속도 부호.
+/// A rate in the RTL8922A's receive descriptor (rtw89 v1: mode in 10..8, NSS-1 in 7..5, MCS in
+/// 4..0) → rate code.
 fn rate_from_v1(v: u16) -> u8 {
     let (mode, nss, mcs) = ((v >> 8) & 7, ((v >> 5) & 7) as u8, (v & 0x1f) as u8);
     match mode {
         0 => (v & 0xf).min(11) as u8,
         1 => HT_BASE + (v & 0x1f) as u8,
         2 => VHT_BASE + 10 * nss.min(3) + mcs.min(9),
-        // HE와 EHT(같은 MCS 표의 앞부분)는 2스트림까지.
+        // HE and EHT (whose MCS table starts the same), up to 2 streams.
         _ => HE_BASE + 12 * nss.min(1) + mcs.min(11),
     }
 }
@@ -66,23 +69,25 @@ pub struct Config {
     pub usb: UsbId,
     pub channel: u8,
     pub bw_mhz: u16,
-    /// 우리 주소: 여기로 온 프레임에 하드웨어가 ACK와 Block Ack을 보냅니다.
+    /// Our address: the hardware sends ACKs and Block Acks for frames that come to it.
     pub mac: [u8; 6],
     pub bssid: [u8; 6],
     /// RTL8822B: one power index (0-63) for every rate, for the T3U Nano only. None, and with any
     /// other adapter: from its own calibration ([power]).
     pub tx_power: Option<u8>,
-    /// 유니캐스트 프레임의 하드웨어 재전송 횟수.
+    /// How often the hardware resends a unicast frame.
     pub retry_limit: u8,
     pub igi: Option<u8>,
-    /// A-MPDU 하나의 최대 MPDU 수 (RTL8822B 서술자는 둘씩 세어 62까지). 16이면 3.9 KB A-MSDU로 된
-    /// A-MPDU가 HT 수신기가 받는 64 KB 안에 듭니다.
+    /// The most MPDUs in one A-MPDU (the RTL8822B's descriptor counts them in pairs, up to 62).
+    /// With 16, an A-MPDU of 3.9 KB A-MSDUs fits into the 64 KB an HT receiver takes.
     pub ampdu_max: u8,
-    /// 우리가 보내는 A-MPDU의 최소 MPDU 시작 간격 (802.11 코드: 6 = 8 us, Apple 기기가 알리는 값).
+    /// The smallest spacing between the starts of MPDUs in the A-MPDUs we send (the 802.11 code: 6
+    /// = 8 us, which Apple devices announce).
     pub ampdu_density: u8,
-    /// RTL8912AU: 송신 출력 한도를 정할 나라 (ISO 3166 두 글자). 없으면 세계 공통 한도.
+    /// RTL8912AU: the country whose transmit power limits apply (two letters, ISO 3166). None: the
+    /// worldwide limits.
     pub country: Option<[u8; 2]>,
-    /// RTL8912AU: USB 전송 하나에 담는 프레임 한도 ([rtl8922a::Rtl8922a::send_many]).
+    /// RTL8912AU: how many frames go into one USB transfer ([rtl8922a::Rtl8922a::send_many]).
     pub usb_tx_agg: rtl8922a::TxAgg,
     /// RTL8822B: [Radio::tune] to another 80 MHz it has been on before writes only the registers
     /// that differ ([hop::plan_lean]), about 5 ms on the phone (hopbench, 80 MHz, 44 <-> 149: p50
@@ -110,14 +115,14 @@ impl Default for Config {
     }
 }
 
-/// 프레임 하나를 보내는 방법.
+/// How to send one frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TxRate {
-    /// 속도 부호 ([rate_name]).
+    /// The rate code ([rate_name]).
     pub rate: u8,
     /// 0 = 20 MHz, 1 = 40, 2 = 80.
     pub bw: u8,
-    /// 짧은 보호 구간 (HE는 0.8 us, 아니면 1.6 us; 둘 다 2배 HE-LTF).
+    /// Short guard interval (for HE 0.8 us instead of 1.6 us, both with 2x HE-LTF).
     pub sgi: bool,
     pub ldpc: bool,
 }
@@ -130,7 +135,7 @@ impl TxRate {
         ldpc: false,
     };
 
-    /// 500 kb/s 단위(2 = 1 Mb/s ... 108 = 54 Mb/s)에서, 또는 0x80 | HT MCS에서.
+    /// From units of 500 kb/s (2 = 1 Mb/s ... 108 = 54 Mb/s), or from 0x80 | HT MCS.
     pub fn legacy(code: u8) -> TxRate {
         let rate = if code & 0x80 != 0 {
             HT_BASE + (code & 0x1f)
@@ -163,7 +168,7 @@ impl TxRate {
         }
     }
 
-    /// HE SU (RTL8912AU만).
+    /// HE SU (RTL8912AU only).
     pub fn he(nss: u8, mcs: u8, bw: u8, sgi: bool, ldpc: bool) -> TxRate {
         TxRate {
             rate: HE_BASE + 12 * (nss.clamp(1, 2) - 1) + mcs.min(11),
@@ -173,7 +178,7 @@ impl TxRate {
         }
     }
 
-    /// RTL8822B 서술자 속도: HE는 같은 스트림 수의 VHT로.
+    /// The rate for the RTL8822B's descriptor: HE becomes VHT with as many streams.
     fn rtw88_code(&self) -> u8 {
         match self.rate {
             HE_BASE..=107 => {
@@ -195,7 +200,7 @@ impl TxRate {
         }
     }
 
-    /// RTL8922A 하드웨어 속도. HE는 20 MHz를 넘거나 MCS10 이상이면 LDPC가 필수입니다.
+    /// The RTL8922A's hardware rate. HE needs LDPC above 20 MHz and from MCS10 up.
     fn hw_rate(&self) -> HwRate {
         let c = self.rate;
         match c {
@@ -212,35 +217,38 @@ impl TxRate {
     }
 }
 
-/// 내보낼 프레임 (802.11 헤더부터, FCS 없이).
+/// A frame to send (from its 802.11 header on, without the FCS).
 pub struct TxFrame<'a> {
     pub data: &'a [u8],
     pub rate: TxRate,
-    /// A-MPDU에 실어도 됩니다 (받는 쪽과 Block Ack 합의가 열려 있음).
+    /// It may go into an A-MPDU (a Block Ack agreement with the receiver is open).
     pub ampdu: bool,
-    /// ACK를 기대하지 않습니다 (그룹 프레임처럼 보냄).
+    /// No ACK is expected (sent as a group frame is).
     pub no_ack: bool,
-    /// 이 6비트 번호를 단 송신 보고를 펌웨어에 청합니다 ([Radio::parse_with_c2h] 참고).
+    /// Asks the firmware for a transmit report with this 6-bit number (see
+    /// [Radio::parse_with_c2h]).
     pub report: Option<u8>,
-    /// 최선 노력 대신 음성 큐로 채널을 다툽니다 ([Radio::set_voice_access] 참고).
+    /// Contends for the channel in the voice queue instead of best effort (see
+    /// [Radio::set_voice_access]).
     pub voice: bool,
 }
 
-/// 받은 프레임.
+/// A received frame.
 #[derive(Debug)]
 pub struct RxFrame<'a> {
-    /// FCS를 뺀 MPDU.
+    /// The MPDU without its FCS.
     pub data: &'a [u8],
     pub crc_err: bool,
     pub icv_err: bool,
-    /// 속도 부호 ([rate_name]).
+    /// The rate code ([rate_name]).
     pub rate: u8,
-    /// PPDU 카운터: 한 A-MPDU의 MPDU들은 같은 값입니다.
+    /// The PPDU counter: the same for all MPDUs of one A-MPDU.
     pub ppdu_cnt: u8,
-    /// PPDU의 마지막 MPDU: RTL8922A는 PPDU를 다 받은 뒤 그 상태 보고를 보내므로 그때 표시합니다. 그
-    /// PPDU의 MPDU가 앞선 USB 전송에 있었으면 data가 빈 표시만 넘깁니다 (RTL8822B는 늘 false).
+    /// The PPDU's last MPDU: the RTL8922A sends a PPDU's status report once it has received all of
+    /// it, and this marks that. If the PPDU's MPDUs were in an earlier USB transfer, a marker with
+    /// empty data comes alone (always false with the RTL8822B).
     pub ampdu_end: bool,
-    /// PHY 상태 (PPDU의 첫 MPDU): 경로별 출력(dBm), SNR과 EVM (반 dB 단위).
+    /// PHY status (of the PPDU's first MPDU): each path's power (dBm), SNR and EVM (in half dB).
     pub phy: Option<PhyStatus>,
     pub tsf_low: u32,
 }
@@ -262,7 +270,8 @@ enum Chip {
 pub struct Radio {
     chip: Chip,
     pub cfg: Config,
-    /// RTL8922A: 우리에게 보내는 상대들의 MACID와 받는 쪽 Block Ack 합의.
+    /// RTL8922A: the MACIDs of the peers that send to us, and the Block Ack agreements we receive
+    /// under.
     peers: Mutex<Peers>,
     /// The channel whose 80 MHz the radio is on: cfg.channel, or where [Radio::tune] moved it.
     home: AtomicU8,
@@ -282,27 +291,27 @@ pub enum Tuned {
     Hopped,
 }
 
-/// RTL8922A가 MACID를 주는 상대 수 (MACID 1..=PEER_SLOTS).
+/// How many peers the RTL8922A gives a MACID (MACID 1..=PEER_SLOTS).
 const PEER_SLOTS: usize = 16;
 
-/// RTL8922A의 주소 CAM에 둔 상대들 ([Rtl8922a::add_peer]).
+/// The peers in the RTL8922A's address CAM ([Rtl8922a::add_peer]).
 #[derive(Default, Clone)]
 pub struct Peers {
-    /// MACID i + 1 자리의 상대 주소와 마지막으로 들린 때.
+    /// For MACID i + 1: the peer's address, and when it was last heard.
     slots: [Option<([u8; 6], Instant)>; PEER_SLOTS],
-    /// 정적 Block Ack CAM 항목마다 (MACID, TID, 시작 순서 번호, 창).
+    /// For each static Block Ack CAM entry: (MACID, TID, starting sequence number, window).
     ba: [Option<(u8, u8, u16, u16)>; rtl8922a::BACAM_STATIC_NUM as usize],
 }
 
 impl Radio {
-    /// 어댑터를 열어 cfg의 채널에 올리고 보내고 받을 준비를 합니다. cfg.usb가 RTL8912AU 계열이면
-    /// rtw89 쪽 드라이버를 씁니다.
+    /// Opens the adapter, brings it up on cfg's channel and gets it ready to send and receive. If
+    /// cfg.usb is an RTL8912AU, uses the driver from rtw89.
     pub fn open(cfg: Config) -> io::Result<Radio> {
         if rtl8922a::USB_IDS.contains(&cfg.usb) {
             return Self::open_rtw89(cfg);
         }
         let t = Instant::now();
-        // 막 꽂은 어댑터는 WinUSB가 잡기 전에 목록에 나올 수 있습니다.
+        // An adapter just plugged in may not be there yet.
         let usb = loop {
             match Usb::open(cfg.usb) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound && t.elapsed() < std::time::Duration::from_secs(3) => {
@@ -388,7 +397,7 @@ impl Radio {
             tracing::info!("tx power {s}");
         }
         chip.vif_init(cfg.mac, cfg.bssid)?;
-        // 채널의 모든 것을 받습니다 (거르는 것은 중계기).
+        // Receives everything on the channel (the relay filters).
         chip.set_promisc(false)?;
         tracing::info!(
             "on channel {} ({} MHz, center {}) at {} ms",
@@ -410,14 +419,14 @@ impl Radio {
         let Chip::Rtw88(c) = &self.chip else { return Ok(()) };
         let r = &c.regs;
         let cfg = &self.cfg;
-        // 포트 0: 우리 주소, BSSID, 애드혹 (AWDL은 IBSS 비슷합니다), TSF 동작.
+        // Port 0: our address, the BSSID, ad hoc (AWDL is much like an IBSS), TSF running.
         for i in 0..6 {
             r.w8(0x0610 + i, cfg.mac[i as usize])?;
             r.w8(0x0618 + i, cfg.bssid[i as usize])?;
         }
-        r.w32m(REG_CR, 0x30000, 1)?; // 포트 0 네트워크 형식: 애드혹
+        r.w32m(REG_CR, 0x30000, 1)?; // port 0's network type: ad hoc
         r.w8(REG_BCN_CTRL, (BIT_EN_BCN_FUNCTION | BIT_DIS_TSF_UDT) as u8)?;
-        // 채널의 모든 것을 FCS와 PHY 상태와 함께 받습니다 (거르는 것은 중계기).
+        // Receives everything on the channel, with the FCS and PHY status (the relay filters).
         let rcr = BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_APP_PHYSTS | BIT_VHT_DACK | BIT_HTC_LOC_CTRL | BIT_AAP | BIT_APM | BIT_AM | BIT_AB;
         r.w32(REG_RCR, rcr)?;
         r.w16(REG_RXFLTMAP0, 0xffff)?;
@@ -441,7 +450,7 @@ impl Radio {
         Ok(())
     }
 
-    /// RTL8822B 드라이버 (동적 이득, 카운터처럼 그 칩에만 있는 것).
+    /// The RTL8822B's driver (for what only that chip has, such as dynamic gain and counters).
     pub fn rtw88(&self) -> Option<&Rtl8822b> {
         match &self.chip {
             Chip::Rtw88(c) => Some(c),
@@ -449,7 +458,7 @@ impl Radio {
         }
     }
 
-    /// RTL8922A 드라이버.
+    /// The RTL8922A's driver.
     pub fn rtw89(&self) -> Option<&Rtl8922a> {
         match &self.chip {
             Chip::Rtw89(c) => Some(c),
@@ -457,7 +466,7 @@ impl Radio {
         }
     }
 
-    /// 어댑터 이름 (로그용).
+    /// The adapter's name (for the log).
     pub fn name(&self) -> &'static str {
         match &self.chip {
             Chip::Rtw88(_) => "RTL8822BU",
@@ -470,7 +479,7 @@ impl Radio {
         self.usb().id
     }
 
-    /// 펌웨어가 [TxFrame::report]에 답합니다.
+    /// The firmware answers [TxFrame::report].
     pub fn has_tx_reports(&self) -> bool {
         matches!(self.chip, Chip::Rtw88(_))
     }
@@ -482,7 +491,7 @@ impl Radio {
         }
     }
 
-    /// 기다리는 수신을 멈춥니다 (받는 스레드가 끝날 수 있게).
+    /// Stops the receives in flight (so that the receiving thread can end).
     pub fn abort_rx(&self) {
         self.usb().abort_in();
     }
@@ -491,8 +500,9 @@ impl Radio {
         Channel::new(self.cfg.channel, self.cfg.bw_mhz).bw
     }
 
-    /// 처음 채널과 같은 묶음(중심과 폭) 안의 주 채널 primary로 옮깁니다: 레지스터 몇 개만 바뀝니다
-    /// (AWDL 상대의 슬롯을 따라갈 때). 묶음 밖의 채널은 거절합니다.
+    /// Moves to the primary channel `primary` in the same block (centre and width) as the first
+    /// channel: only a few registers change (for following an AWDL peer's slots). Refuses channels
+    /// outside the block.
     pub fn set_primary(&self, primary: u8) -> io::Result<()> {
         let outside = || err(format!("channel {primary} is outside channel {}'s {} MHz", self.home(), self.cfg.bw_mhz));
         match &self.chip {
@@ -572,7 +582,8 @@ impl Radio {
             let fc0 = f.data[0];
             let group = f.data.len() > 4 && f.data[4] & 1 != 0;
             let mgmt = fc0 & 0x0c == 0x00 || fc0 & 0x0c == 0x04;
-            // 데이터는 TID 0(최선 노력)으로, 관리와 제어는 관리 큐로.
+            // Data goes as TID 0 (best effort), management and control through the management
+            // queue.
             (group || f.no_ack, self.qsel(f), mgmt)
         };
         let mut w = [0u32; 10];
@@ -583,11 +594,11 @@ impl Radio {
         w[1] = ((qsel as u32) << 8) | (f.rate.rate_id() << 16);
         if f.ampdu {
             w[2] = (1 << 12) | ((self.cfg.ampdu_density as u32 & 7) << 20); // AGG_EN, AMPDU_DEN
-            w[3] |= ((self.cfg.ampdu_max as u32 / 2).clamp(1, 0x1f)) << 17; // MAX_AGG_NUM, 둘씩
+            w[3] |= ((self.cfg.ampdu_max as u32 / 2).clamp(1, 0x1f)) << 17; // MAX_AGG_NUM, in pairs
         }
         if let Some(sn) = f.report {
             w[2] |= 1 << 19; // SPE_RPT
-            w[6] = ((sn as u32) << 2) & 0xfc; // SW_DEFINE[7:2]: 보고의 번호
+            w[6] = ((sn as u32) << 2) & 0xfc; // SW_DEFINE[7:2]: the report's number
         }
         w[3] |= (1 << 8) | (1 << 10); // USE_RATE, DISDATAFB
         w[4] = f.rate.rtw88_code() as u32 & 0x7f;
@@ -604,8 +615,8 @@ impl Radio {
         checksum(d);
     }
 
-    /// 프레임을 보냅니다. RTL8822B는 같은 큐면 USB 전송 하나에 셋까지 묶습니다 (칩의 송신 묶음).
-    /// 나간 수를 돌려줍니다.
+    /// Sends frames. The RTL8822B takes up to three of the same queue in one USB transfer (the
+    /// chip's transmit aggregation). Returns how many went out.
     pub fn send(&self, frames: &[TxFrame]) -> io::Result<usize> {
         if let Chip::Rtw89(c) = &self.chip {
             return self.send_rtw89(c, frames);
@@ -678,7 +689,7 @@ impl Radio {
         chip.ep_for_qsel(self.qsel(f))
     }
 
-    /// 하드웨어 큐: 관리, 음성(6), 최선 노력(0).
+    /// The hardware queue: management, voice (6) or best effort (0).
     fn qsel(&self, f: &TxFrame) -> u8 {
         let fc0 = f.data.first().copied().unwrap_or(0);
         if fc0 & 0x0c != 0x08 {
@@ -690,7 +701,7 @@ impl Radio {
         }
     }
 
-    /// 벌크 읽기 count개를 동시에 걸어 두는 수신기.
+    /// A receiver that keeps `count` bulk reads in flight.
     pub fn receiver(&self, count: usize) -> io::Result<Reader<'_>> {
         match &self.chip {
             Chip::Rtw88(c) => c.regs.usb.reader(count, 32 * 1024),
@@ -698,12 +709,12 @@ impl Radio {
         }
     }
 
-    /// USB 수신 전송 하나를 프레임들로 나눕니다.
+    /// Splits one USB receive transfer into its frames.
     pub fn parse<'a>(&self, buf: &'a [u8], f: impl FnMut(RxFrame<'a>)) {
         self.parse_with_c2h(buf, f, |_| {})
     }
 
-    /// USB 수신 전송 하나를 프레임과 펌웨어 메시지(C2H)로 나눕니다.
+    /// Splits one USB receive transfer into frames and firmware messages (C2H).
     pub fn parse_with_c2h<'a>(&self, buf: &'a [u8], mut f: impl FnMut(RxFrame<'a>), on_c2h: impl FnMut(C2h<'a>)) {
         match &self.chip {
             Chip::Rtw88(_) => parse_rtw88(buf, f, on_c2h),
@@ -716,18 +727,20 @@ impl Radio {
         }
     }
 
-    /// RTL8922A: 우리 주소로 온 프레임의 보낸 이를 주소 CAM에 두고 (그래야 칩이 그 상대의 A-MPDU에
-    /// Block Ack을, RTS에 CTS를 보냅니다), 상대의 ADDBA 요청과 DELBA를 따라 받는 쪽 Block Ack 항목을
-    /// 고칩니다. 우리에게 온 관리, 데이터, 제어 프레임(RTS, BAR)과 AWDL 방송 프레임의 보낸 이를 둡니다:
-    /// 상대가 RTS로 시작하면 CTS를 받기 전에는 데이터를 보내지 않으므로, 데이터만 보고 두면 서로
-    /// 기다리기만 합니다. 받는 스레드가 프레임마다 부르고, 새 상대나 합의가 바뀔 때만 펌웨어에 씁니다.
+    /// RTL8922A: puts the sender of a frame to our address into the address CAM (only then does the
+    /// chip send Block Acks for that peer's A-MPDUs, and CTS for its RTS), and keeps the receiving
+    /// Block Ack entries up to date with the peer's ADDBA requests and DELBAs. It takes the senders
+    /// of management, data and control frames (RTS, BAR) to us, and of AWDL's broadcast frames: a
+    /// peer that starts with RTS sends no data before it gets a CTS, so going by data alone, each
+    /// would wait for the other. The receiving thread calls this for every frame, but the firmware
+    /// is written to only for a new peer or a changed agreement.
     fn track_peer(&self, c: &Rtl8922a, d: &[u8]) {
         if d.len() < 16 || d[10] & 1 != 0 {
             return;
         }
         let control = d[0] & 0x0c == 0x04;
         let to_us = d[4..10] == self.cfg.mac;
-        // 보낸 이(주소 2)가 있는 제어 프레임: RTS, BAR, Block Ack, PS-Poll.
+        // Control frames that have a sender (address 2): RTS, BAR, Block Ack, PS-Poll.
         let control_with_ta = control && matches!(d[0], 0xb4 | 0x84 | 0x94 | 0xa4);
         let awdl_broadcast = !control && d.len() >= 24 && d[4] & 1 != 0 && d[16..22] == self.cfg.bssid;
         if !(to_us && (!control && d.len() >= 24 || control_with_ta) || awdl_broadcast) {
@@ -742,7 +755,7 @@ impl Radio {
                 i as u8 + 1
             }
             None => {
-                // 빈 자리, 없으면 가장 오래 들리지 않은 상대의 자리.
+                // A free slot, else that of the peer not heard for the longest.
                 let i = p
                     .slots
                     .iter()
@@ -764,7 +777,7 @@ impl Radio {
                 macid
             }
         };
-        // Block Ack 분류(3)의 ADDBA 요청(0)과 DELBA(2).
+        // ADDBA requests (0) and DELBAs (2) of the Block Ack category (3).
         if !to_us || d[0] != 0xd0 || d.len() < 28 || d[24] != 3 {
             return;
         }
@@ -789,7 +802,8 @@ impl Radio {
                     Err(err) => tracing::warn!("Block Ack entry for {}: {err}", mac_str(&ta)),
                 }
             }
-            // 보내는 쪽(상대)이 끝낸 합의만: 우리가 보내는 쪽인 합의에는 받는 쪽 항목이 없습니다.
+            // Only agreements ended by their originator (the peer): one where we are the originator
+            // has no receiving entry.
             2 if u16::from_le_bytes([d[26], d[27]]) & (1 << 11) != 0 => {
                 let tid = (u16::from_le_bytes([d[26], d[27]]) >> 12) as u8;
                 if let Some(e) = p.ba.iter().position(|b| b.is_some_and(|b| (b.0, b.1) == (macid, tid))) {
@@ -801,13 +815,14 @@ impl Radio {
         }
     }
 
-    /// RTL8922A: 지금 주소 CAM과 Block Ack CAM에 둔 상대들 (어댑터를 다시 올릴 때 [Radio::restore_peers]로).
+    /// RTL8922A: the peers now in the address CAM and the Block Ack CAM (for
+    /// [Radio::restore_peers], when the adapter is brought up again).
     pub fn peers(&self) -> Peers {
         self.peers.lock().unwrap().clone()
     }
 
-    /// 다시 올린 칩에 앞의 상대들과 받는 쪽 Block Ack 합의를 그대로 씁니다: 상대는 합의가 살아 있다고
-    /// 보고 곧바로 A-MPDU나 RTS로 보냅니다.
+    /// Writes the earlier peers and receiving Block Ack agreements into a chip brought up again:
+    /// the peers take the agreements to be still open, and go straight on with A-MPDUs or RTS.
     pub fn restore_peers(&self, old: Peers) {
         let Chip::Rtw89(c) = &self.chip else { return };
         let mut p = self.peers.lock().unwrap();
@@ -828,7 +843,8 @@ impl Radio {
         *p = old;
     }
 
-    /// bfer의 채널 측정에 하드웨어로 답합니다 (SU 빔포밍 수신). RTL8912AU는 아직 아무것도 하지 않습니다.
+    /// Answers `bfer`'s channel soundings in hardware (SU beamformee). Does nothing yet on the
+    /// RTL8912AU.
     pub fn arm_beamformee(&self, bfer: [u8; 6]) -> io::Result<()> {
         match &self.chip {
             Chip::Rtw88(c) => c.bfee_su(bfer, 1),
@@ -836,8 +852,9 @@ impl Radio {
         }
     }
 
-    /// 음성 큐가 채널에 닿는 방식: 매체가 aifs_us만큼 비어 있은 뒤 (SIFS 포함) 2^ecw_min - 1
-    /// 슬롯의 백오프 창, 실패하면 2^ecw_max - 1까지 두 배씩.
+    /// How the voice queue gets the channel: once the medium has been idle for aifs_us (SIFS
+    /// included), a backoff window of 2^ecw_min - 1 slots, doubled after each failure up to
+    /// 2^ecw_max - 1.
     pub fn set_voice_access(&self, aifs_us: u8, ecw_min: u8, ecw_max: u8) -> io::Result<()> {
         match &self.chip {
             Chip::Rtw88(c) => {
@@ -848,7 +865,7 @@ impl Radio {
         }
     }
 
-    /// 칩 전원을 내립니다 (어댑터는 다음에 열 수 있게 둡니다).
+    /// Powers the chip down (the adapter can be opened again).
     pub fn close(self) {
         match self.chip {
             Chip::Rtw88(c) => {
@@ -859,7 +876,7 @@ impl Radio {
     }
 }
 
-/// MHz를 RTL8922A의 채널 폭으로.
+/// MHz as the RTL8922A's channel width.
 fn rtw89_bw(mhz: u16) -> rtl8922a::Bw {
     match mhz {
         160 => rtl8922a::Bw::B160,
@@ -869,7 +886,7 @@ fn rtw89_bw(mhz: u16) -> rtl8922a::Bw {
     }
 }
 
-/// RTL8822B 수신 전송 하나.
+/// One RTL8822B receive transfer.
 fn parse_rtw88<'a>(buf: &'a [u8], mut f: impl FnMut(RxFrame<'a>), mut on_c2h: impl FnMut(C2h<'a>)) {
     let mut at = 0usize;
     while at + RX_DESC_SIZE <= buf.len() {
@@ -935,12 +952,13 @@ fn parse_rtw88<'a>(buf: &'a [u8], mut f: impl FnMut(RxFrame<'a>), mut on_c2h: im
     }
 }
 
-/// RTL8922A 수신 전송 하나. MPDU의 PHY 상태(경로별 세기)는 그 PPDU의 PPDU 상태 보고에 따로 오므로,
-/// 같은 전송 안에서 PPDU 카운터로 짝지어 (RTL8822B처럼 A-MPDU의 첫 MPDU에만) 붙입니다. 짝이 없으면
-/// 없는 채로, 모두 받은 순서대로 넘깁니다.
+/// One RTL8922A receive transfer. An MPDU's PHY status (the strength on each path) comes apart from
+/// it, in its PPDU's status report, so the two are matched within the transfer by the PPDU counter
+/// (and, as with the RTL8822B, given only to an A-MPDU's first MPDU). Those without a match go
+/// without. All are passed on in the order they came.
 fn parse_rtw89<'a>(buf: &'a [u8], mut f: impl FnMut(RxFrame<'a>)) {
     let mut held: Vec<RxFrame<'a>> = Vec::new();
-    // 아직 PPDU 상태를 기다리는 MPDU가 시작하는 자리.
+    // Where the MPDUs still waiting for their PPDU's status start.
     let mut open = 0;
     rx89::packets(buf, |d, data| {
         if d.kind == rx89::RX_TYPE_PPDU_STAT {
@@ -971,9 +989,10 @@ fn parse_rtw89<'a>(buf: &'a [u8], mut f: impl FnMut(RxFrame<'a>)) {
             open = held.len();
             return;
         }
-        // 서술자 종류 63: CRC가 깨진 프레임 (rtw89에는 없는 값이지만 이 칩은 이렇게 보냅니다).
+        // Descriptor type 63: a frame with a broken CRC (rtw89 has no such value, but this chip
+        // sends it).
         let crc_err = d.crc_err || d.kind == 63;
-        // 끝의 FCS 4바이트는 떼고 넘깁니다 (RTL8822B와 같이).
+        // Passed on without the 4 bytes of FCS at the end (as with the RTL8822B).
         if (d.kind != rx89::RX_TYPE_WIFI && d.kind != 63) || data.len() < 10 + 4 {
             return;
         }
@@ -989,7 +1008,8 @@ fn parse_rtw89<'a>(buf: &'a [u8], mut f: impl FnMut(RxFrame<'a>)) {
             tsf_low: d.free_run,
         });
     });
-    // 같은 PPDU가 짝을 찾은 순서대로 나가도록, 남은 것과 함께 받은 순서를 지킵니다.
+    // Keeps the order they came in, those left over included, so that a PPDU's go out in the order
+    // they found their match.
     for r in held {
         f(r);
     }
@@ -999,10 +1019,10 @@ pub fn mac_str(m: &[u8]) -> String {
     m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
 }
 
-/// 펌웨어가 보낸 메시지.
+/// A message from the firmware.
 #[derive(Debug)]
 pub enum C2h<'a> {
-    /// [TxFrame::report]로 보낸 프레임의 결과: 확인되었는지 아닌지.
+    /// What became of a frame sent with [TxFrame::report]: acknowledged or not.
     TxReport {
         sn: u8,
         ok: bool,
@@ -1018,7 +1038,8 @@ impl<'a> C2h<'a> {
     fn parse(m: &'a [u8]) -> C2h<'a> {
         let (id, p) = (m[0], &m[2..]);
         match id {
-            // C2H_CCX_TX_RPT (v0): 상태는 payload[0]의 7:6비트, 번호는 payload[6]의 7:2비트
+            // C2H_CCX_TX_RPT (v0): the status is bits 7:6 of payload[0], the number bits 7:2 of
+            // payload[6]
             0x03 if p.len() >= 7 => C2h::TxReport {
                 sn: p[6] >> 2,
                 ok: p[0] & 0xc0 == 0,

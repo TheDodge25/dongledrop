@@ -1,16 +1,16 @@
-//! AWDL 노드 설정: 송신, ACK, Block Ack을 하드웨어로 하는 무선을 위한 owly-awdl [Config]. 값들은
-//! 실제 iPhone으로 재서 가장 빨랐던 것입니다.
+//! The AWDL node's settings: an owly-awdl [Config] for a radio whose hardware sends, ACKs and Block
+//! Acks. The values are those that measured fastest with a real iPhone.
 use std::io;
 
 use owly_awdl::{Channel, Config, MacAddr, Presence, RadioConstraints, TxRate};
 
-/// 5 GHz에서 알리는 VHT Capabilities 요소 본문: 80 MHz, 짧은 GI, 양방향 2 공간 스트림 MCS 0-9.
-/// 이것이 없으면 iPhone은 5 GHz 채널에서 우리와 데이터를 주고받지 않습니다. 최대 MPDU 길이(첫
-/// 바이트의 0-1비트)는 [VhtMaxMpdu]가 정합니다.
+/// The body of the VHT Capabilities element we announce on 5 GHz: 80 MHz, short GI, two spatial
+/// streams at MCS 0 to 9 both ways. Without it an iPhone exchanges no data with us on a 5 GHz
+/// channel. [VhtMaxMpdu] sets the maximum MPDU length (bits 0 and 1 of the first byte).
 const VHT_CAPS: [u8; 12] = [0x30, 0x00, 0x80, 0x03, 0xfa, 0xff, 0x00, 0x00, 0xfa, 0xff, 0x00, 0x00];
 
-/// 상대가 우리에게 보내도 된다고 알리는 가장 큰 MPDU. 클수록 A-MPDU의 MPDU마다 A-MSDU 서브프레임을
-/// 더 담을 수 있습니다.
+/// The largest MPDU we say a peer may send us. The larger, the more A-MSDU subframes fit into each
+/// MPDU of an A-MPDU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VhtMaxMpdu {
     B3895 = 0,
@@ -18,41 +18,45 @@ pub enum VhtMaxMpdu {
     B11454 = 2,
 }
 
-/// 처리량 설정. [Tuning::usb_adapter]의 기본값으로 79.75 MB 시험 영상을 iPhone에서 8.7초에
-/// 받았습니다 (이 설정 없이는 22초).
+/// Throughput settings. With the defaults of [Tuning::usb_adapter], a 79.75 MB test video came from
+/// an iPhone in 8.7 s (22 s without them).
 #[derive(Debug, Clone)]
 pub struct Tuning {
-    /// 상대의 Block Ack 세션(ADDBA)을 받아들입니다. RTL8812BU처럼 우리 주소의 Block Ack을
-    /// 하드웨어가 보내는 무선에서만 켭니다.
+    /// Accept a peer's Block Ack session (ADDBA). Only for a radio whose hardware sends the Block
+    /// Acks for our address, such as the RTL8812BU.
     pub accept_addba: bool,
-    /// Block Ack 세션 안에서 A-MSDU를 허용해, 상대가 A-MPDU의 MPDU마다 패킷 여러 개를 담게 합니다.
+    /// Allow A-MSDUs in a Block Ack session, so that a peer puts several packets into each MPDU of
+    /// an A-MPDU.
     pub addba_amsdu: bool,
-    /// 허락하는 가장 큰 Block Ack 창 (1-64).
+    /// The largest Block Ack window we allow (1 to 64).
     pub addba_window: u16,
-    /// 한 상대에게 보내는 우리 패킷을 이 바이트까지의 프레임에 A-MSDU로 묶어 보냅니다.
+    /// Join our packets to one peer into A-MSDUs, in frames of up to this many bytes.
     pub amsdu_max_frame: Option<usize>,
     pub vht_max_mpdu: VhtMaxMpdu,
-    /// AWDL 채널을 우리 인프라 채널로 알립니다. 재 보니 더 느려서 끕니다.
+    /// Announce the AWDL channel as our infrastructure channel. Off, as it measured slower.
     pub infra_channel: bool,
-    /// 이보다 약하게 들리는(dBm) 상대는 받지 않습니다. None이면 모두 받습니다.
+    /// Ignore peers heard more weakly than this (dBm). None: ignore none.
     pub rssi_threshold: Option<i8>,
-    /// Data Path State TLV의 국가 코드.
+    /// The country code in the Data Path State TLV.
     pub country: [u8; 2],
-    /// 상대에게 Block Ack 세션을 청하고 A-MPDU로 보냅니다: 채널을 한 번 잡을 때 프레임 하나가
-    /// 아니라 여럿. 묶어 보내고 Block Ack을 하드웨어로 받는 무선(usbfwd)이 필요합니다. 시험 영상을
-    /// 보내는 데 켜면 4.9초, 끄면 14.1초 걸렸고 받기는 그대로입니다.
+    /// Ask peers for a Block Ack session and send A-MPDUs: many frames each time we win the
+    /// channel, instead of one. Needs a radio that sends them and takes the Block Acks in hardware
+    /// (usbfwd). Sending the test video took 4.9 s with it and 14.1 s without. Receiving is the
+    /// same.
     pub tx_ampdu: bool,
-    /// VHT 능력에 STBC 수신(1 스트림)을 알려, 안테나 2개인 상대가 한 스트림을 두 안테나로 보내
-    /// 신호를 튼튼하게 하도록 합니다.
+    /// Announce STBC reception (one stream) in our VHT capabilities, so that a peer with two
+    /// antennas sends one stream over both, for a sturdier signal.
     pub rx_stbc: bool,
-    /// VHT 능력에 SU 빔포밍 수신(시공간 스트림 2)을 알리고, 상대의 채널 측정에 무선이 하드웨어로
-    /// 답하게 해(usbfwd USBFWD_BFEE) 안테나 2개인 상대가 우리 쪽으로 빔포밍하게 합니다.
+    /// Announce SU beamforming reception (two space-time streams) in our VHT capabilities, and have
+    /// the radio's hardware answer the peer's channel soundings (USBFWD_BFEE), so that a peer with
+    /// two antennas beamforms towards us.
     pub beamformee: bool,
-    /// Data Path State TLV의 확장 플래그 (owly_awdl::tlv::ext_flag). HE면 iPhone이 우리에게
-    /// Wi-Fi 6(HE)으로 보냅니다: HE를 받는 무선(RTL8912AU)에서만 켭니다.
+    /// Extended flags of the Data Path State TLV (owly_awdl::tlv::ext_flag). With HE, an iPhone
+    /// sends to us with Wi-Fi 6: only for a radio that receives it (RTL8912AU).
     pub awdl_ext_flags: u16,
-    /// 전송 중인 상대가 Wi-Fi 때문에 우리 80 MHz 안의 다른 채널(149면 153, 157, 161)에 머무는 슬롯에
-    /// 무선도 그 주 채널로 옮겨 따라갑니다 (owly_awdl::Config::follow). 80 MHz일 때만.
+    /// In the slots a transferring peer spends on another channel of our 80 MHz because of its
+    /// Wi-Fi network (for 149: 153, 157 or 161), move the radio to that primary channel too
+    /// (owly_awdl::Config::follow). 80 MHz only.
     pub follow_channels: bool,
     /// Moves our own channel to the 80 MHz where the peer sending to us spends the most slots
     /// (owly_awdl::Config::roam), among [ROAM_BLOCKS], and back once it's quiet. 80 MHz only.
@@ -84,7 +88,7 @@ pub const VISIT_SLOTS: [(usize, Channel); 2] = [(2, Channel(149)), (10, Channel(
 pub const FAR_HOP_US: u64 = 3 * 1024;
 
 impl Tuning {
-    /// usbfwd로 구동하는 Realtek USB 어댑터 (TP-Link Archer T3U Nano, ipTIME BE6500UA).
+    /// A Realtek USB adapter driven by usbfwd (TP-Link Archer T3U Nano, ipTIME BE6500UA).
     pub fn usb_adapter() -> Self {
         Tuning {
             accept_addba: true,
@@ -93,8 +97,8 @@ impl Tuning {
             amsdu_max_frame: Some(3895),
             vht_max_mpdu: VhtMaxMpdu::B7991,
             infra_channel: false,
-            // owly의 -65 dBm은 한 방 건너의 폰이나 iPad(-65 ~ -75 dBm로 들림)를 빼고 그쪽이 보낸
-            // 것을 버려, 서로 찾지 못했습니다.
+            // owly's -65 dBm left out a phone or iPad in the next room (heard at -65 to -75 dBm)
+            // and dropped what it sent, so the two never found each other.
             rssi_threshold: Some(-80),
             country: *b"KR",
             tx_ampdu: true,
@@ -117,7 +121,7 @@ impl Default for Tuning {
     }
 }
 
-/// 우리 AWDL 주소, 이름, 채널로 만든 owly-awdl 설정.
+/// owly-awdl's settings for our AWDL address, name and channel.
 pub fn awdl_config(mac: [u8; 6], name: &str, channel: u8, tuning: &Tuning) -> io::Result<Config> {
     if mac == [0; 6] || mac[0] & 1 != 0 {
         return Err(invalid("the AWDL address must be a unicast MAC"));
@@ -133,7 +137,7 @@ pub fn awdl_config(mac: [u8; 6], name: &str, channel: u8, tuning: &Tuning) -> io
         presence: Presence::Fixed,
     };
     let mut c = Config::new(MacAddr(mac), name, radio);
-    // 어댑터가 상대의 ACK를 받을 때까지 유니캐스트를 하드웨어로 다시 보냅니다.
+    // The adapter resends unicast in hardware until the peer's ACK arrives.
     c.no_ack = false;
     c.max_frame = 2304;
     c.rate = if channel > 14 { TxRate::Legacy(108) } else { TxRate::BASIC };
@@ -141,10 +145,10 @@ pub fn awdl_config(mac: [u8; 6], name: &str, channel: u8, tuning: &Tuning) -> io
         let mut vht = VHT_CAPS;
         vht[0] |= tuning.vht_max_mpdu as u8;
         if tuning.rx_stbc {
-            vht[1] |= 0x01; // RX STBC: 1 공간 스트림 (8-10비트)
+            vht[1] |= 0x01; // RX STBC: one spatial stream (bits 8 to 10)
         }
         if tuning.beamformee {
-            vht[1] |= 0x30; // SU 빔포밍 수신 (12비트), 빔포밍 수신 STS 2 (13-15비트 = 1)
+            vht[1] |= 0x30; // SU beamformee (bit 12), beamformee STS 2 (bits 13 to 15 = 1)
         }
         c.vht_caps = Some(vht);
     }
@@ -163,8 +167,6 @@ pub fn awdl_config(mac: [u8; 6], name: &str, channel: u8, tuning: &Tuning) -> io
     Ok(c)
 }
 
-/// 5 GHz channel이 든 80 MHz 묶음의 다른 주 채널들 (149면 153, 157, 161). 묶음은 36과 149에서
-/// 16씩 시작하고, 묶음이 없는 채널(165 등)과 2.4 GHz는 빈 목록.
 /// The 80 MHz channels our own channel may move to ([Tuning::roam]), as their primary channels:
 /// UNII-1 and UNII-3, which need no radar detection (DFS), unlike everything between.
 pub const ROAM_BLOCKS: [[u8; 4]; 2] = [[36, 40, 44, 48], [149, 153, 157, 161]];
@@ -177,6 +179,8 @@ pub fn roam_blocks(channel: u8) -> Vec<Vec<Channel>> {
     ROAM_BLOCKS.iter().map(|b| b.map(Channel).to_vec()).collect()
 }
 
+/// The other primary channels of the 80 MHz that a 5 GHz `channel` is in (for 149: 153, 157 and
+/// 161). Blocks of 16 start at 36 and 149. Empty for a channel in none (such as 165) and on 2.4 GHz.
 pub fn same_80mhz(channel: u8) -> Vec<Channel> {
     let start = match channel {
         36..=64 | 100..=144 => 36 + (channel - 36) / 16 * 16,

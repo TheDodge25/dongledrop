@@ -1,51 +1,52 @@
-//! USB 어댑터의 사용자 모드 드라이버 usbfwd를 자식 프로세스로 돌립니다.
+//! Runs usbfwd, the USB adapter's user-mode driver, as a child process.
 //!
-//! usbfwd(저장소의 crates/radio: WinUSB 위의 사용자 모드 RTL8822BU/RTL8812BU와 RTL8912AU 드라이버
-//! wirdrop-radio)는 어댑터를 올리고, 우리 AWDL 주소의 ACK와 Block Ack을 하드웨어로 보내고, 상대의
-//! A-MPDU를 재정렬하고, 우리 TCP ACK의 간격을 조절하고, 프레임을 루프백 UDP로 넘깁니다
-//! ([crate::air] 참고). 올리기(펌웨어, 표, 보정)는 1초쯤 걸립니다.
+//! usbfwd (crates/radio in this repository: wirdrop-radio, a user-mode driver for the
+//! RTL8822BU/RTL8812BU and RTL8912AU) brings the adapter up, has the hardware send ACKs and Block
+//! Acks for our AWDL address, puts the peer's A-MPDUs back in order, paces our TCP ACKs, and passes
+//! frames over loopback UDP (see [crate::air]). Bringing it up (firmware, tables, calibration)
+//! takes about a second.
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// usbfwd는 무선이 올라와 채널에 있으면 이 줄을 남깁니다.
+/// usbfwd logs this line once the radio is up and on its channel.
 const READY: &str = "usbfwd: ch ";
 
-/// usbfwd를 돌리는 방법. 기본값은 TP-Link Archer T3U Nano에서 재서 가장 좋았던 것이고, usbfwd는
-/// RTL8912AU(ipTIME BE6500UA)에도 같은 VHT 속도를 씁니다 (송신 출력 지수는 T3U에만 쓰고, RTL8912AU는
-/// Windows의 국가 설정에 맞는 규제 한도를 따릅니다).
+/// How to run usbfwd. The defaults measured best with a TP-Link Archer T3U Nano. usbfwd uses the
+/// same VHT rates with an RTL8912AU (ipTIME BE6500UA), whose transmit power follows its own
+/// regulatory limits.
 #[derive(Debug, Clone)]
 pub struct UsbfwdOptions {
     /// The usbfwd program.
     pub exe: PathBuf,
-    /// 채널 폭(MHz): 20, 40, 80.
+    /// Channel width in MHz: 20, 40 or 80.
     pub bandwidth_mhz: u16,
-    /// 유니캐스트 데이터 속도, VHT 스트림/MCS[/짧은 GI[/LDPC]] ("2/7/1/1"). -50 dBm보다 약한
-    /// 상대에게는 usbfwd가 2/5로 낮춥니다. None이면 owly가 요청한 속도로 보냅니다.
+    /// Unicast data rate: VHT streams/MCS[/short GI[/LDPC]] ("2/7/1/1"). For a peer heard more
+    /// weakly than -50 dBm, usbfwd lowers it to 2/5. None: the rate owly asks for.
     pub data_vht: Option<String>,
-    /// 순수 TCP ACK용 VHT 속도 ("2/5").
+    /// VHT rate for pure TCP ACKs ("2/5").
     pub ack_vht: Option<String>,
     /// One transmit power index (0-63) for every rate, for a T3U Nano only: 52 worked best, and at 63
     /// the link broke. None: from the adapter's calibration, within the limits Linux keeps
     /// everywhere. By that calibration, 52 is up to 12 dB above them.
     pub tx_power: Option<u8>,
-    /// 수신 재정렬 구멍 시간 제한(ms) (usbfwd 기본값 80).
+    /// How long receive reordering waits for a hole to fill, in ms (usbfwd's default: 80).
     pub reorder_ms: Option<u32>,
-    /// TCP ACK 간격 조절: 이만큼 조용하면 잡아 둔 ACK를 보냅니다 (µs, 기본 200) ...
+    /// TCP ACK pacing: held ACKs are sent after this much quiet (µs, default 200) ...
     pub ack_quiet_us: Option<u32>,
-    /// ... 또는 이만큼 잡아 두었으면 (µs, 기본 2000).
+    /// ... or once they were held this long (µs, default 2000).
     pub ack_hold_us: Option<u32>,
-    /// 송신 A-MPDU, "tid/max[/density]".
+    /// Transmit A-MPDUs: "tid/max[/density]".
     pub ampdu: Option<String>,
-    /// USB 제조사와 제품 ID (usbfwd 기본값 2357:012E).
+    /// USB vendor and product ID (usbfwd's default: 2357:012E).
     pub usb_id: Option<(u16, u16)>,
-    /// 루프백 UDP 포트: usbfwd의 것과 우리 것.
+    /// Loopback UDP ports: usbfwd's and ours.
     pub radio_port: u16,
     pub host_port: u16,
     pub ready_timeout: Duration,
-    /// usbfwd에 더 넘길 환경 변수.
+    /// More environment variables for usbfwd.
     pub env: Vec<(String, String)>,
     /// Android: the app put the adapter's usbfs fd on this process's stdin; usbfwd inherits it
     /// as its own stdin and is told to use fd 0.
@@ -57,15 +58,15 @@ impl UsbfwdOptions {
         UsbfwdOptions {
             exe: exe.into(),
             bandwidth_mhz: 80,
-            // 1 m 거리의 iPhone으로 잰 값: 수락 뒤 79.7 MB에 3.1~3.3초.
+            // Measured with an iPhone 1 m away: 79.7 MB in 3.1 to 3.3 s after it accepted.
             data_vht: Some("2/7/1/1".into()),
             ack_vht: Some("2/5".into()),
             tx_power: None,
             reorder_ms: None,
             ack_quiet_us: None,
             ack_hold_us: None,
-            // 32: iPhone은 64까지 받겠다고 하지만, RTL8912AU에서 64로 묶으면 TCP 손실이 다시 늘어
-            // 1.26 GB가 50.2 MB/s에서 24.0 MB/s로 떨어졌습니다.
+            // 32: an iPhone says it takes 64, but with an RTL8912AU, bursts of 64 brought TCP
+            // losses back, and 1.26 GB fell from 50.2 to 24.0 MB/s.
             ampdu: Some("0/32/6".into()),
             usb_id: None,
             radio_port: 7770,
@@ -92,14 +93,14 @@ pub fn kill_running() {
     }
 }
 
-/// 돌고 있는 usbfwd. 버리면 멈춥니다.
+/// A running usbfwd. Dropping it stops it.
 pub struct Usbfwd {
     child: Child,
     stop_file: PathBuf,
 }
 
 impl Usbfwd {
-    /// usbfwd를 띄우고 무선이 채널에 올라올 때까지 기다립니다.
+    /// Starts usbfwd and waits until the radio is up on the channel.
     pub fn start(opts: &UsbfwdOptions, mac: [u8; 6], channel: u8) -> io::Result<Usbfwd> {
         if !opts.exe.is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} not found", opts.exe.display())));
@@ -170,7 +171,7 @@ impl Usbfwd {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// usbfwd에 어댑터를 놓으라고 하고, 5초 안에 안 놓으면 죽입니다.
+    /// Tells usbfwd to let go of the adapter, and kills it if it hasn't within 5 seconds.
     pub fn stop(self) {}
 }
 
@@ -198,9 +199,7 @@ impl Drop for Usbfwd {
     }
 }
 
-// SAFETY: 작업 핸들은 어느 스레드에서든 쓰고 닫을 수 있습니다.
-
-/// 자식의 줄을 로그에 남기고 (stderr는 info, stdout은 debug), 준비 줄을 ready에 넘깁니다.
+/// Logs the child's lines (stderr as info, stdout as debug) and hands the ready line to `ready`.
 fn forward(out: impl Read + Send + 'static, name: &'static str, info: bool, ready: Option<mpsc::Sender<String>>) {
     let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
         let mut reader = BufReader::new(out);

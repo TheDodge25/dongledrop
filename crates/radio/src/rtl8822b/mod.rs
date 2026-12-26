@@ -1,5 +1,5 @@
-//! RTL8822B (그리고 그 2T2R USB 형제 RTL8812BU) 올리기. Linux rtw88(main.c, mac.c, fw.c, efuse.c,
-//! rtw8822b.c)에서 BSD-3-Clause 라이선스로 옮겼습니다.
+//! Brings up an RTL8822B (and its 2T2R USB sibling, the RTL8812BU). Ported from Linux's rtw88
+//! (main.c, mac.c, fw.c, efuse.c, rtw8822b.c) under the BSD-3-Clause licence.
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
@@ -12,16 +12,17 @@ pub mod hop;
 pub mod phy;
 pub mod power;
 
-/// 8822B의 rtw88 tx_pkt_desc_sz.
+/// rtw88's tx_pkt_desc_sz for the 8822B.
 pub const TX_DESC_SIZE: usize = 48;
 pub const RX_DESC_SIZE: usize = 24;
-/// [Rtl8822b::rx_reports]의 종류 (5비트, 88x2 벤더 드라이버의 rtw_dump_mac_rx_counters): MAC이 버린
-/// MPDU, 그리고 정상으로 받은 VHT MPDU. 버린 것은 무선으로는 멀쩡히 받고도 호스트에 넘기지 못한
-/// 것으로, 수신 FIFO(24 KB)가 USB로 퍼내는 것보다 빨리 찰 때 생깁니다: iPhone의 재전송 수와 거의
-/// 같았습니다. VHT 정상 수는 PHY의 CRC 카운터와 같은 규모로 움직여 고른 종류가 맞음을 보여 줍니다.
+/// Kinds for [Rtl8822b::rx_reports] (5 bits; rtw_dump_mac_rx_counters in the 88x2 vendor driver):
+/// MPDUs the MAC dropped, and VHT MPDUs received well. A dropped one arrived fine over the air but
+/// didn't reach the host: it happens when the receive FIFO (24 KB) fills faster than USB empties
+/// it, and it nearly matched the number of an iPhone's resends. The VHT count moves on the same
+/// scale as the PHY's CRC counter, which shows that these are the right kinds.
 pub const RXERR_MAC_DROP: u32 = 10;
 pub const RXERR_VHT_OK: u32 = 16;
-/// 송신 버퍼 페이지 (txff_size / 페이지 크기).
+/// Transmit buffer pages (txff_size / page size).
 const TXFF_PAGES: u16 = (262144 / 128) as u16;
 const RXFF_SIZE: u32 = 24576;
 const C2H_PKT_BUF: u32 = 256;
@@ -43,7 +44,7 @@ pub const QSEL_H2C: u8 = 19;
 const H2C_PKT_SIZE: usize = 32;
 const H2C_PKT_HDR_SIZE: u16 = 8;
 
-/// 올리기에 필요한 efuse 내용 (논리 맵).
+/// What bring-up needs from the efuse (its logical map).
 #[derive(Debug, Clone, Default)]
 pub struct Efuse {
     pub rfe_option: u8,
@@ -55,7 +56,7 @@ pub struct Efuse {
     pub tx_bb_swing_5g: u8,
     pub usb_mode_switch: bool,
     pub mac: [u8; 6],
-    /// 그 밖의 것을 위한 날것의 논리 맵.
+    /// The raw logical map, for anything else.
     pub map: Vec<u8>,
 }
 
@@ -80,7 +81,7 @@ impl Efuse {
     }
 }
 
-/// 송신 FIFO 배치 (3081 CPU 칩의 rtw_set_trx_fifo_info).
+/// The layout of the transmit FIFO (rtw_set_trx_fifo_info for chips with a 3081 CPU).
 #[derive(Debug, Clone, Copy, Default)]
 struct Fifo {
     rsvd_boundary: u16,
@@ -95,7 +96,7 @@ impl Fifo {
         const H2C_STATICINFO: u16 = 8;
         const H2CQ: u16 = 8;
         const FW_TXBUF: u16 = 4;
-        let mut cur = TXFF_PAGES; // CSI 버퍼 페이지 없음
+        let mut cur = TXFF_PAGES; // no pages for a CSI buffer
         cur -= FW_TXBUF;
         let fw_txbuf = cur;
         cur -= H2CQ;
@@ -115,10 +116,11 @@ pub struct Rtl8822b {
     pub rf_paths: usize,
     pub efuse: Efuse,
     fifo: Fifo,
-    /// 이만큼의 벌크 OUT 파이프에 대한 rqpn: (vo, vi, be, bk, mg, hi).
+    /// rqpn for this many bulk OUT pipes: (vo, vi, be, bk, mg, hi).
     rqpn: [u8; 6],
     h2c_seq: AtomicU16,
-    /// FIFO 배치가 칩에 있습니다 (mac_init 뒤): 예약 페이지 쓰기는 그 경계를 되돌립니다.
+    /// The FIFO layout is in the chip (after mac_init): writing a reserved page puts its boundary
+    /// back.
     fifo_set: AtomicBool,
 }
 
@@ -148,7 +150,7 @@ impl Rtl8822b {
         })
     }
 
-    /// 큐 선택이 가는 벌크 OUT 엔드포인트 (rtw_usb_parse의 qsel_to_ep).
+    /// The bulk OUT endpoint a queue selection goes to (qsel_to_ep in rtw_usb_parse).
     pub fn ep_for_qsel(&self, qsel: u8) -> u8 {
         let map = match qsel {
             0 | 3 => self.rqpn[2],
@@ -156,7 +158,7 @@ impl Rtl8822b {
             4 | 5 => self.rqpn[1],
             6 | 7 => self.rqpn[0],
             QSEL_MGMT => self.rqpn[4],
-            _ => self.rqpn[5], // 비콘, 높음, H2C
+            _ => self.rqpn[5], // beacon, high, H2C
         };
         let idx = match map {
             DMA_HIGH => 0,
@@ -168,7 +170,7 @@ impl Rtl8822b {
         outs[idx.min(outs.len() - 1)]
     }
 
-    // ---- 전원 (mac.c)
+    // ---- Power (mac.c)
 
     fn pre_system_cfg(&self) -> io::Result<()> {
         let r = &self.regs;
@@ -181,7 +183,7 @@ impl Rtl8822b {
         r.clr32(REG_WLRF1, BIT_WLRF1_BBRF_EN)
     }
 
-    /// 칩이 이미 그 상태였으면 false.
+    /// false if the chip was in that state already.
     fn power_switch(&self, on: bool) -> io::Result<bool> {
         let r = &self.regs;
         let rpwm = r.r8(RPWM_ADDR)?;
@@ -206,7 +208,7 @@ impl Rtl8822b {
         Ok(true)
     }
 
-    /// rtw_mac_power_on: 꺼진 상태에서 MAC 전원을 올립니다 (켜져 있었으면 껐다 켭니다).
+    /// rtw_mac_power_on: powers the MAC up from off (if it was on, turns it off and on).
     pub fn power_on(&self) -> io::Result<()> {
         self.pre_system_cfg()?;
         if !self.power_switch(true)? {
@@ -233,9 +235,9 @@ impl Rtl8822b {
 
     // ---- efuse (efuse.c)
 
-    /// 논리 efuse 맵을 읽습니다. 물리 맵은 쓰는 만큼만 읽습니다.
+    /// Reads the logical efuse map. Of the physical map, reads only as much as is used.
     pub fn read_efuse(&mut self) -> io::Result<()> {
-        const PHYS: usize = 1024 - 96; // 물리 크기에서 보호된 꼬리를 뺀 것
+        const PHYS: usize = 1024 - 96; // the physical size without its protected tail
         const LOGICAL: usize = 768;
         let r = &self.regs;
         r.w32m(REG_LDO_EFUSE_CTRL, BIT_MASK_EFUSE_BANK_SEL, 0)?;
@@ -297,7 +299,7 @@ impl Rtl8822b {
         Ok(())
     }
 
-    // ---- 펌웨어 (mac.c, fw.c)
+    // ---- Firmware (mac.c, fw.c)
 
     fn ltecoex_read(&self, offset: u32) -> io::Result<u32> {
         let r = &self.regs;
@@ -317,7 +319,8 @@ impl Rtl8822b {
         r.w32(LTECOEX_ACCESS_CTRL, 0xc00f_0000 | offset)
     }
 
-    /// 드라이버 내부 패킷(예약 페이지, H2C)용 송신 서술자: 크기, 오프셋, qsel, LS.
+    /// Transmit descriptor for the driver's own packets (reserved page, H2C): size, offset, qsel,
+    /// LS.
     fn internal_desc(&self, size: usize, qsel: u8, offset: bool) -> [u8; TX_DESC_SIZE] {
         let mut d = [0u8; TX_DESC_SIZE];
         let mut w0 = size as u32 & 0xffff;
@@ -338,7 +341,8 @@ impl Rtl8822b {
         self.regs.usb.bulk_write(self.ep_for_qsel(qsel), &buf)
     }
 
-    /// rtw_fw_write_data_rsvd_page: 비콘 큐로 송신 버퍼의 `pg` 페이지에 data를 씁니다.
+    /// rtw_fw_write_data_rsvd_page: writes `data` to page `pg` of the transmit buffer through the
+    /// beacon queue.
     fn write_rsvd_page(&self, pg: u16, data: &[u8]) -> io::Result<()> {
         let r = &self.regs;
         let bcn_ctrl = r.r8(REG_BCN_CTRL)?;
@@ -370,7 +374,8 @@ impl Rtl8822b {
         let mut first = true;
         for (n, chunk) in data.chunks(0x1000).enumerate() {
             let mut pkt = chunk.to_vec();
-            // 패킷 경계에서 끝나는 벌크 전송에는 칩이 기대하지 않는 ZLP가 필요해집니다.
+            // A bulk transfer that ends on a packet boundary would need a ZLP, which the chip
+            // doesn't expect.
             if (pkt.len() + TX_DESC_SIZE).is_multiple_of(512) {
                 pkt.push(0);
             }
@@ -405,7 +410,7 @@ impl Rtl8822b {
         r.w8(REG_MCUFW_CTRL, fw_ctrl | (dw | ok) as u8)
     }
 
-    /// 3081 CPU 칩의 __rtw_download_firmware.
+    /// __rtw_download_firmware for chips with a 3081 CPU.
     pub fn download_firmware(&self, fw: &[u8]) -> io::Result<()> {
         if fw.len() < 64 || u16::from_le_bytes([fw[0], fw[1]]) != 0x8822 {
             return Err(err("not RTL8822B firmware"));
@@ -459,7 +464,7 @@ impl Rtl8822b {
             r.set8(REG_SYS_FUNC_EN + 1, BIT_FEN_CPUEN)?;
             return Err(e);
         }
-        // 복원
+        // Restore
         r.w8(REG_TXDMA_PQ_MAP + 1, pq_map1)?;
         r.w8(REG_CR, cr)?;
         r.w32(REG_H2CQ_CSR, BIT_H2CQ_FULL)?;
@@ -494,7 +499,7 @@ impl Rtl8822b {
 
     // ---- H2C (fw.c)
 
-    /// H2C 큐로 보내는 H2C 패킷 (펌웨어 오프로드 명령).
+    /// An H2C packet (a firmware offload command) through the H2C queue.
     pub fn h2c_pkt(&self, sub_id: u8, payload: &[u8]) -> io::Result<()> {
         let mut p = [0u8; H2C_PKT_SIZE];
         let total = H2C_PKT_HDR_SIZE + payload.len() as u16;
@@ -576,7 +581,7 @@ impl Rtl8822b {
         r.w8(REG_TRXFF_BNDY + 1, v)?;
         r.set32(REG_RCR, BIT_APP_PHYSTS)?;
         r.clr32(REG_WMAC_OPTION_FUNCTION + 4, (1 << 8) | (1 << 9))?;
-        // rtw_usb_interface_cfg: 버스 속도에 맞춘 RX DMA 버스트
+        // rtw_usb_interface_cfg: RX DMA burst for the bus speed
         let burst = match self.regs.usb.max_packet {
             1024.. => BIT_DMA_BURST_SIZE_1024,
             512.. => BIT_DMA_BURST_SIZE_512,
@@ -625,7 +630,8 @@ impl Rtl8822b {
         r.set8(REG_SND_PTCL_CTRL, BIT_DIS_CHK_VHTSIGB_CRC)
     }
 
-    /// rtw_usb_dynamic_rx_agg_v1: USB 수신 묶음 (5페이지, 시간 제한 0x20).
+    /// rtw_usb_dynamic_rx_agg_v1: joins received frames into one USB transfer (5 pages, timeout
+    /// 0x20).
     pub fn rx_agg(&self, on: bool) -> io::Result<()> {
         let r = &self.regs;
         r.set8(REG_TXDMA_PQ_MAP, BIT_RXDMA_AGG_EN)?;
@@ -634,8 +640,9 @@ impl Rtl8822b {
         r.w16(REG_RXDMA_AGG_PG_TH, size | (timeout << 8))
     }
 
-    /// MAC의 수신 보고 카운터들을 읽고 한꺼번에 0으로 돌립니다 (REG_RXERR_RPT, 종류는 [RXERR_MAC_DROP]
-    /// 같은 상수). 리셋은 모든 종류를 지우므로 다 읽은 뒤 한 번만 합니다. 지난 호출 뒤의 수입니다.
+    /// Reads the MAC's receive report counters and sets them all to 0 (REG_RXERR_RPT; the kinds are
+    /// constants such as [RXERR_MAC_DROP]). The reset clears every kind, so it comes once, after
+    /// all are read. The counts are since the last call.
     pub fn rx_reports(&self, kinds: &[u32]) -> io::Result<Vec<u32>> {
         const REG_RXERR_RPT: u32 = 0x0664;
         const RESET: u32 = 1 << 27;
@@ -668,7 +675,7 @@ impl Rtl8822b {
     }
 }
 
-/// 처음 32바이트에 대한 fill_txdesc_checksum_common.
+/// fill_txdesc_checksum_common over the first 32 bytes.
 pub fn checksum(d: &mut [u8]) {
     d[28] = 0;
     d[29] = 0;

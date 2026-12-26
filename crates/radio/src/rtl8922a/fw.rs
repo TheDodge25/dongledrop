@@ -1,12 +1,13 @@
-//! RTL8922A 계열(RTL8912AU 포함) 펌웨어 파일: linux-firmware의 rtw8922a_fw-4.bin. 여러 펌웨어를 담은
-//! MFW 머리말, 펌웨어마다 v1 머리말과 구간들, 그 뒤에 요소들(BB MCU 펌웨어, BB/RF 레지스터 표, 송신
-//! 출력 표)이 이어집니다. rtw89의 fw.c에서 옮겼습니다 (BSD-3-Clause, NOTICE.md).
+//! The firmware file of the RTL8922A family (the RTL8912AU too): rtw8922a_fw-4.bin from
+//! linux-firmware. It has an MFW header for the several firmwares inside, each firmware's v1 header
+//! and sections, and after those the elements (BB MCU firmware, BB/RF register tables, transmit
+//! power tables). Ported from rtw89's fw.c (BSD-3-Clause, NOTICE.md).
 use std::io;
 
-/// MFW 안의 펌웨어 종류 (rtw89_fw_type).
+/// The kinds of firmware in an MFW (rtw89_fw_type).
 pub const TYPE_NORMAL: u8 = 1;
 
-/// 요소 번호 (rtw89_fw_element_id).
+/// Element numbers (rtw89_fw_element_id).
 pub const ELM_BBMCU0: u32 = 0;
 pub const ELM_BB_REG: u32 = 2;
 pub const ELM_BB_GAIN: u32 = 3;
@@ -38,7 +39,7 @@ fn bad(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("firmware: {what}"))
 }
 
-/// MFW의 펌웨어 하나 (rtw89_mfw_info).
+/// One firmware of an MFW (rtw89_mfw_info).
 struct MfwInfo {
     cv: u8,
     kind: u8,
@@ -73,7 +74,7 @@ fn mfw(file: &[u8]) -> io::Result<Vec<MfwInfo>> {
     Ok(infos)
 }
 
-/// 칩 버전 cv에 맞는 펌웨어: 같거나 작은 것 중 가장 가까운 것 (rtw89_mfw_recognize).
+/// The firmware for chip version `cv`: the closest that is the same or lower (rtw89_mfw_recognize).
 pub fn suit(file: &[u8], kind: u8, cv: u8) -> io::Result<&[u8]> {
     let best = mfw(file)?
         .into_iter()
@@ -83,11 +84,12 @@ pub fn suit(file: &[u8], kind: u8, cv: u8) -> io::Result<&[u8]> {
     Ok(&file[best.shift..best.shift + best.size])
 }
 
-/// 펌웨어 뒤의 요소 하나 (rtw89_fw_element_hdr). head는 머리말 끝의 8바이트(요소마다 뜻이 다름).
+/// One element after the firmwares (rtw89_fw_element_hdr). `head` is the last 8 bytes of its header
+/// (which mean something else in each element).
 pub struct Element<'a> {
     pub id: u32,
     pub ver: [u8; 4],
-    /// 이 요소가 맞는 A-die (0이면 모두; rtw89_hal::aid).
+    /// The A-die this element is for (0: any; rtw89_hal::aid).
     pub aid: u16,
     pub head: [u8; 8],
     pub body: &'a [u8],
@@ -114,7 +116,8 @@ pub fn elements(file: &[u8]) -> io::Result<Vec<Element<'_>>> {
     Ok(out)
 }
 
-/// BB MCU 펌웨어: 칩 cv와 같거나 작은 첫 BBMCU0 요소 (파일에는 cv가 줄어드는 순서로 있습니다).
+/// The BB MCU firmware: the first BBMCU0 element for the same or a lower chip version (the file has
+/// them in falling order of cv).
 pub fn bbmcu(file: &[u8], cv: u8) -> io::Result<&[u8]> {
     elements(file)?
         .into_iter()
@@ -123,7 +126,7 @@ pub fn bbmcu(file: &[u8], cv: u8) -> io::Result<&[u8]> {
         .ok_or_else(|| bad(&format!("no BB MCU firmware for cv {cv}")))
 }
 
-/// 보안 부팅 칩의 서명 키 선택 (eFuse에서; rtw89_fw_secure).
+/// Which signature key a secure-boot chip uses (from the eFuse; rtw89_fw_secure).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Secure {
     pub sb_sel_mgn: u32,
@@ -132,17 +135,18 @@ pub struct Secure {
     pub key_num: u8,
 }
 
-/// 내려받을 구간 하나.
+/// One section to download.
 pub struct Section<'a> {
     pub kind: u8,
     pub dl_addr: u32,
-    /// 보낼 내용 (체크섬 포함, 보안 풀 제외).
+    /// What to send (with the checksum, without the security pool).
     pub data: &'a [u8],
-    /// 보안 부팅 칩이면 마지막 조각 끝에 덮어쓸 서명.
+    /// For a secure-boot chip, the signature that overwrites the end of the last piece.
     pub key: Option<&'a [u8]>,
 }
 
-/// 해석한 펌웨어 하나: 보낼 머리말(무시할 구간을 뺀 것), 조각 크기, 구간들.
+/// One firmware, parsed: the header to send (without the sections to ignore), the piece size and
+/// the sections.
 pub struct Image<'a> {
     pub version: [u8; 4],
     pub header: Vec<u8>,
@@ -151,7 +155,7 @@ pub struct Image<'a> {
     pub sections: Vec<Section<'a>>,
 }
 
-/// v1 머리말의 펌웨어를 해석합니다 (rtw89_fw_hdr_parser_v1, __parse_security_section,
+/// Parses a firmware with a v1 header (rtw89_fw_hdr_parser_v1, __parse_security_section,
 /// __parse_formatted_mssc, __rtw89_fw_download_tweak_hdr_v1).
 pub fn parse<'a>(fw: &'a [u8], secure: Option<&Secure>) -> io::Result<Image<'a>> {
     if fw.len() < 48 {
@@ -272,7 +276,8 @@ pub fn parse<'a>(fw: &'a [u8], secure: Option<&Secure>) -> io::Result<Image<'a>>
         return Err(bad("sections don't add up to the firmware size"));
     }
 
-    // 보낼 머리말: 동적 머리말 앞까지, 무시한 구간은 빼고 구간 수를 고칩니다.
+    // The header to send: up to the dynamic header, without the ignored sections and with their
+    // number corrected.
     let mut header = fw[..48].to_vec();
     for &i in &kept {
         header.extend_from_slice(&fw[48 + 16 * i..64 + 16 * i]);
@@ -290,7 +295,7 @@ pub fn parse<'a>(fw: &'a [u8], secure: Option<&Secure>) -> io::Result<Image<'a>>
     })
 }
 
-/// 보안 부팅 칩이 쓸 서명의 번호 (__get_mssc_key_idx).
+/// The number of the signature a secure-boot chip uses (__get_mssc_key_idx).
 fn key_index(pool: &[u8], sec: &Secure, defen: bool, rmp_tbl_size: usize, key_num_max: usize, cust_max: usize) -> Option<usize> {
     const DEV_TYPE_FWSEC_DEF: u8 = 0xf;
     let mut sel = if sec.dev_type == DEV_TYPE_FWSEC_DEF {
@@ -323,7 +328,7 @@ mod tests {
         let img = parse(fw, None).unwrap();
         assert_eq!(img.version, [0, 35, 80, 3]);
         assert_eq!(img.part_size, 2020);
-        // 두 번째 보안 구간은 보안 부팅이 아닌 칩에서 무시합니다.
+        // The second security section is ignored on a chip without secure boot.
         assert_eq!(img.sections.len(), 3);
         assert_eq!(img.header.len(), 48 + 3 * 16);
         assert_eq!((le32(&img.header, 24) >> 8) & 0xff, 3);

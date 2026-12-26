@@ -1,6 +1,7 @@
-//! 채널 설정과 그 전의 DM 초기화 (rtw8922a_set_channel, rtw8922a_set_channel_help, rtw8922a_ctrl_mlo,
-//! rtw8922a_chlk_reload, rtw89_phy_dm_init의 하드웨어 부분). 두 RF 경로를 PHY 0 하나에 묶는 rtw89의 단일
-//! 링크 방식(MLO_2_PLUS_0_1RF)을 따릅니다: 경로 B는 경로 A의 합성기를 같이 씁니다.
+//! Setting the channel, and the DM setup before it (rtw8922a_set_channel,
+//! rtw8922a_set_channel_help, rtw8922a_ctrl_mlo, rtw8922a_chlk_reload, and the hardware part of
+//! rtw89_phy_dm_init). Follows rtw89's single-link mode, which ties both RF paths to PHY 0
+//! (MLO_2_PLUS_0_1RF): path B uses path A's synthesizer.
 use std::io;
 use std::thread::sleep;
 use std::time::Duration;
@@ -9,21 +10,21 @@ use super::generated::regs::*;
 use super::phy::{INV_RF_DATA, RFREG_MASK, phy1};
 use super::{CHIP_CAV, Rtl8922a, put};
 
-/// RF 보정 결과를 채널별로 담아 두는 표의 수 (__RTW89_RFK_CHS_NR_V1).
+/// How many tables hold RF calibration results by channel (__RTW89_RFK_CHS_NR_V1).
 pub(super) const RFK_TABLES: usize = 3;
 const HE_N_USER_MAX: u32 = 4;
-/// rtw89_ch_base_table: 채널 번호를 BB의 채널 색인으로 바꿀 때의 기준 채널.
+/// rtw89_ch_base_table: the base channels for turning a channel number into the BB's channel index.
 const CH_BASE: [u8; 16] = [1, 0xff, 36, 100, 132, 149, 0xff, 1, 33, 65, 97, 129, 161, 193, 225, 0xff];
 const XTAL_SI_XTAL_PLL: u8 = 0x16;
 const XTAL_SI_APBT: u8 = 0xd1;
 const XTAL_SI_PLL_1: u8 = 0xe1;
 /// rtw89_mac_cfg_phy_rpt_be: MAC_AX_PHY_RPT_SIZE_8.
 const PHY_RPT_SIZE_8: u32 = 1;
-/// 블루투스 공존 (coex.h): 지그비 공존 표와 끊기 표.
+/// Bluetooth coexistence (coex.h): the ZigBee coexistence table and the break table.
 const R_BTC_ZB_COEX_TBL_0: u32 = 0xe328;
 const R_BTC_ZB_COEX_TBL_1: u32 = 0xe32c;
 const R_BTC_ZB_BREAK_TBL: u32 = 0xe350;
-/// RF 송수신 마스크 표의 묶음 (BTC_BT_SS/TX/RX_GROUP).
+/// Groups in the RF transmit/receive mask table (BTC_BT_SS/TX/RX_GROUP).
 const BTC_BT_SS_GROUP: u32 = 0x0;
 const BTC_BT_TX_GROUP: u32 = 0x2;
 const BTC_BT_RX_GROUP: u32 = 0x3;
@@ -43,7 +44,7 @@ pub enum Bw {
     B160,
 }
 
-/// 채널: 중심 채널 번호, 주 20 MHz 채널 번호, 대역폭 (rtw89_chan).
+/// A channel: the centre channel, the primary 20 MHz channel and the bandwidth (rtw89_chan).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chan {
     pub band: Band,
@@ -68,18 +69,19 @@ impl Chan {
         Chan { band, center, primary, bw }
     }
 
-    /// 20 MHz 채널.
+    /// A 20 MHz channel.
     pub fn narrow(band: Band, ch: u8) -> Self {
         Chan::new(band, ch, ch, Bw::B20)
     }
 
-    /// 2.4/5 GHz 주 채널 primary와 폭으로 채널 (중심은 그 폭의 표준 묶음에서).
+    /// The channel of width `bw` around a 2.4 or 5 GHz primary channel (its centre is that of the
+    /// standard block of that width).
     pub fn around(primary: u8, bw: Bw) -> Self {
         let band = if primary <= 14 { Band::G2 } else { Band::G5 };
         if band == Band::G2 || bw == Bw::B20 {
             return Chan::new(band, primary, primary, Bw::B20);
         }
-        // 5 GHz 묶음의 첫 채널들 (40/80/160 MHz).
+        // The first channels of the 5 GHz blocks (40/80/160 MHz).
         let starts: &[u8] = match bw {
             Bw::B40 => &[36, 44, 52, 60, 100, 108, 116, 124, 132, 140, 149, 157, 165, 173],
             Bw::B80 => &[36, 52, 100, 116, 132, 149, 165],
@@ -96,12 +98,12 @@ impl Chan {
         }
     }
 
-    /// 중심 주파수 (MHz).
+    /// The centre frequency (MHz).
     pub fn freq(&self) -> u32 {
         mhz(self.band, self.center)
     }
 
-    /// BB 이득 표의 대역 (rtw89_get_subband_type, rtw89_subband_to_gain_band_be).
+    /// The band in the BB gain table (rtw89_get_subband_type, rtw89_subband_to_gain_band_be).
     fn gain_band(&self) -> usize {
         match (self.band, self.center) {
             (Band::G2, _) => 0,
@@ -112,13 +114,13 @@ impl Chan {
         }
     }
 
-    /// 주 채널이 몇 번째 20 MHz인지 (rtw89_get_primary_sb_idx).
+    /// Which 20 MHz of the channel is the primary one (rtw89_get_primary_sb_idx).
     fn pri_sb(&self) -> u32 {
         let ofst = [0, 2, 6, 14][self.bw as usize];
         ((ofst + self.primary as i32 - self.center as i32) / 4) as u32
     }
 
-    /// dbw 폭으로 보낼 때의 부반송 대역 자리 (rtw89_phy_get_txsb).
+    /// The subband to use when sending `dbw` wide (rtw89_phy_get_txsb).
     fn txsb(&self, dbw: Bw) -> u32 {
         let (pri, c) = (self.primary as i32, self.center as i32);
         if self.bw == dbw || self.bw == Bw::B20 {
@@ -150,7 +152,7 @@ impl Chan {
         v | put(0, RR_CFGCH_BW_V2, bw)
     }
 
-    /// BB의 채널 색인 (rtw89_encode_chan_idx, 주 채널로).
+    /// The BB's channel index (rtw89_encode_chan_idx, from the primary channel).
     fn chan_idx(&self) -> u32 {
         let ch = self.primary;
         let range = match self.band {
@@ -165,7 +167,7 @@ impl Chan {
     }
 }
 
-/// R_BE_TX_SUB_BAND_VALUE: 좁은 폭으로 보낼 때의 부대역 자리와 주 20 MHz 비트맵
+/// R_BE_TX_SUB_BAND_VALUE: the subbands for sending narrower, and the bitmap of the primary 20 MHz
 /// (rtw8922a_set_channel_mac).
 fn tx_sub_band(c: &Chan) -> u32 {
     let (sb20, sb40, sb80) = match c.bw {
@@ -186,7 +188,7 @@ fn tx_sub_band(c: &Chan) -> u32 {
     txsb
 }
 
-/// 처음 켤 때의 채널 (rtw89가 채널을 정하기 전에 쓰는 2.4 GHz 1번).
+/// The channel at power-on (2.4 GHz channel 1, which rtw89 uses until it has set one).
 const BOOT_CHAN: Chan = Chan {
     band: Band::G2,
     center: 1,
@@ -194,7 +196,8 @@ const BOOT_CHAN: Chan = Chan {
     bw: Bw::B20,
 };
 
-/// 이득 보정을 쓰는 BB 자리: (2.4 GHz [경로 A, B], 5/6 GHz [경로 A, B], 2.4 GHz mask, 5/6 GHz mask).
+/// Where in the BB gain corrections go: (2.4 GHz [path A, B], 5/6 GHz [path A, B], 2.4 GHz mask,
+/// 5/6 GHz mask).
 type GainReg = ([u32; 2], [u32; 2], u32, u32);
 const BB_GAIN_LNA: [GainReg; 7] = [
     ([0x409c, 0x449c], [0x406c, 0x446c], 0xff00, 0xff),
@@ -228,7 +231,8 @@ const BB_OP1DB_TIA_LNA: [GainReg; 8] = [
     ([0x40bc, 0x44bc], [0x4088, 0x4488], 0xff, 0xff00),
     ([0x40bc, 0x44bc], [0x4088, 0x4488], 0xff00, 0xff_0000),
 ];
-/// 수신 세기 보정 자리 (rpl_comp_bw160/80/40/20; 경로 B는 주소에 0x400).
+/// Where received strength corrections go (rpl_comp_bw160/80/40/20; for path B, add 0x400 to the
+/// address).
 const RPL_160: [(u32, u32); 8] = [
     (0x41e8, 0xff00),
     (0x41e8, 0xff_0000),
@@ -248,7 +252,7 @@ const SCO_BARKER: [u32; 14] = [
 const SCO_CCK: [u32; 14] = [
     0x2bdac, 0x2bf21, 0x2c095, 0x2c209, 0x2c37e, 0x2c4f2, 0x2c666, 0x2c7db, 0x2c94f, 0x2cac3, 0x2cc38, 0x2cdac, 0x2cf21, 0x2d29e,
 ];
-/// 송신 경로 A+B의 TMAC 설정 (rtw8922a_ctrl_tx_path_tmac).
+/// TMAC settings for transmit paths A+B (rtw8922a_ctrl_tx_path_tmac).
 const TX_PATH_AB: [(u32, u32); 7] = [
     (0x11a00, 0x21c8_6900),
     (0x11a04, 0x00e4_e433),
@@ -258,7 +262,8 @@ const TX_PATH_AB: [(u32, u32); 7] = [
     (0x11a14, 0x0024_0393),
     (0x11a18, 0x201c_8600),
 ];
-/// 두 경로, 2개 공간 스트림의 디지털 전력 보정 (rtw8922a_digital_pwr_comp_*_val[1]).
+/// Digital power compensation for two paths and two spatial streams
+/// (rtw8922a_digital_pwr_comp_*_val[1]).
 const PWR_COMP_2G_S0: [u32; 22] = [
     0x012C0064, 0x04B00258, 0x00432710, 0x019000A7, 0x06400320, 0x0D05091D, 0x14D50FA0, 0x00000000, 0x01010100, 0x00000101, 0x01000000, 0x01010101,
     0x01010000, 0x02020202, 0x00000404, 0x03020101, 0x04040303, 0x02010000, 0x03030303, 0x00000505, 0x03030201, 0x05050303,
@@ -277,40 +282,42 @@ impl Rtl8922a {
         self.w8(a, put(self.r8(a)? as u32, mask, x) as u8)
     }
 
-    /// rtw89_phy_dm_init의 하드웨어 부분과 rtw89_core_start의 나머지 (PHY 상태 보고 켜기).
-    /// [Rtl8922a::phy_init] 다음에.
+    /// The hardware part of rtw89_phy_dm_init, and the rest of rtw89_core_start (turns on PHY
+    /// status reports). After [Rtl8922a::phy_init].
     pub fn dm_init(&mut self, file: &[u8]) -> io::Result<()> {
         // rtw8922a_bb_sethw
         self.pclr32(R_EN_SND_WO_NDP, B_EN_SND_WO_NDP)?;
         self.pclr32(R_EN_SND_WO_NDP_C1, B_EN_SND_WO_NDP)?;
         self.w32_mask(R_BE_PWR_BOOST, B_BE_PWR_CTRL_SEL, 0)?;
         self.ctrl_mlo(&BOOT_CHAN)?;
-        // rtw89_btc_ntfy_init: rtw8922a_btc_init_cfg, 그리고 블루투스가 없으니 Wi-Fi 전용 안테나.
+        // rtw89_btc_ntfy_init: rtw8922a_btc_init_cfg, then, as there is no Bluetooth, the antenna
+        // for Wi-Fi alone.
         self.btc_init_cfg()?;
         self.btc_wl_only()?;
         self.cfo_init()?;
         self.bb_wrap_init()?;
-        // rtw8922a_rfk_hw_init: rfk_mlo_ctrl, 그리고 PLL
+        // rtw8922a_rfk_hw_init: rfk_mlo_ctrl, then the PLL
         self.set_syn_a_only()?;
         self.chlk_reload(&BOOT_CHAN)?;
         self.rfk_pll_init()?;
         self.init_rf_nctl(file)?;
-        // rtw8922a_bb_cfg_txrx_path: 송수신 모두 경로 A+B, 2 스트림.
+        // rtw8922a_bb_cfg_txrx_path: paths A+B both ways, 2 streams.
         self.hal_reset(BOOT_CHAN.band, true)?;
         self.ctrl_trx_path()?;
         self.hal_reset(BOOT_CHAN.band, false)?;
-        // rtw89_core_start: PPDU 상태와 PHY 보고 (8922A는 EDCCA 모드를 바꾸지 않음).
+        // rtw89_core_start: PPDU status and PHY reports (the 8922A doesn't change the EDCCA mode).
         self.cfg_ppdu_status(true)?;
         self.cfg_phy_rpt(true)
     }
 
-    /// rtw89_phy_cfo_init과 rtw89_dcfo_comp_init: 공장에서 eFuse에 적어 둔 크리스털 보정값으로 주파수를
-    /// 맞추고, 디지털 CFO 보정을 켭니다. 이 칩은 전원이 들어오면 보정값 대신 0x40으로 돌아서 (이
-    /// 어댑터의 eFuse 값은 0x59) 주파수가 정확한 iPhone과는 수십 kHz가 어긋나고, 그러면 칩이 상대의
-    /// ACK부터 알아듣지 못해 같은 프레임을 한도까지 다시 보냅니다.
+    /// rtw89_phy_cfo_init and rtw89_dcfo_comp_init: tunes the frequency with the crystal trim that
+    /// the factory wrote into the eFuse, and turns on digital CFO compensation. At power-on this
+    /// chip runs with 0x40 instead (this adapter's eFuse says 0x59), tens of kHz away from an
+    /// iPhone, whose frequency is exact. The chip then can't make out even the peer's ACKs, and
+    /// resends each frame up to its limit.
     fn cfo_init(&self) -> io::Result<()> {
         let cap = self.xtal_k & B_AX_XTAL_SC_MASK as u8;
-        // 비어 있는 eFuse(0xff)는 기본값 그대로 둡니다.
+        // With an empty eFuse (0xff), the default stays.
         if self.xtal_k != 0xff {
             self.set_xtal_cap(cap)?;
         }
@@ -324,9 +331,10 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// rtw89_phy_bb_wrap_init_be (MAC 0): MACID마다의 송신 경로와 출력 한도 표를 비우고, 송신 출력
-    /// 표와 강제 설정을 처음 값으로 둡니다. 이 표들은 전원을 켤 때 아무 값이나 들어 있어서, 비우지
-    /// 않으면 MACID마다의 송신 출력이 올릴 때마다 달라집니다.
+    /// rtw89_phy_bb_wrap_init_be (MAC 0): clears the transmit path and power limit tables for each
+    /// MACID, and puts the transmit power table and the forced settings to their first values. At
+    /// power-on these tables hold anything, so without this each MACID's transmit power would
+    /// differ from one bring-up to the next.
     fn bb_wrap_init(&self) -> io::Result<()> {
         const MACIDS: u32 = 32;
         for i in 0..MACIDS {
@@ -362,12 +370,14 @@ impl Rtl8922a {
         // rtw89_phy_bb_wrap_ftm_init
         self.w32(R_BE_PWR_FTM, 0x00e4_e431)?;
         self.w32_mask(R_BE_PWR_FTM_SS, 0x7, 0)?;
-        // rtw89_phy_bb_wrap_ul_pwr (8922A). rtw89는 MAC 1에도 쓰지만 우리는 CMAC 1을 켜지 않습니다.
+        // rtw89_phy_bb_wrap_ul_pwr (8922A). rtw89 writes it to MAC 1 too, but we don't turn on CMAC
+        // 1.
         self.w32(R_BE_PWR_RSSI_TARGET_LMT, 0x0201_fe00)?;
         self.w32(R_BE_PWR_TH, 0x00ff_ec7e)
     }
 
-    /// 채널을 바꿉니다 (__rtw89_set_channel의 PHY 0 부분; 송신 전력과 RF 보정은 아직).
+    /// Changes the channel (the PHY 0 part of __rtw89_set_channel, still without transmit power and
+    /// RF calibration).
     pub fn set_channel(&self, c: &Chan) -> io::Result<()> {
         // set_channel_help(enter): rtw8922a_pre_set_channel_bb/rf, hal_reset
         self.pw32_mask(R_DBCC, B_DBCC_EN, 0)?;
@@ -391,8 +401,9 @@ impl Rtl8922a {
         self.chlk_reload(c)
     }
 
-    /// 모든 프레임을 받게 합니다: 주소·BSSID·비콘 검사를 끄고 스니퍼 모드 (rtw89_ops_configure_filter의
-    /// FIF_OTHER_BSS, FIF_BCN_PRBRESP_PROMISC, FIF_PROBE_REQ, FIF_ALLMULTI와 모니터 모드).
+    /// Receives every frame: turns off the address, BSSID and beacon checks and turns on sniffer
+    /// mode (FIF_OTHER_BSS, FIF_BCN_PRBRESP_PROMISC, FIF_PROBE_REQ and FIF_ALLMULTI in
+    /// rtw89_ops_configure_filter, and monitor mode).
     pub fn set_promisc(&self, crc_errors: bool) -> io::Result<()> {
         let mut f = super::mac::default_rx_fltr()
             & !(B_BE_A_MC | B_BE_A_A1_MATCH | B_BE_A_BCN_CHK_EN | B_BE_A_BC | B_BE_A_BC_CAM_MATCH | B_BE_A_UC_CAM_MATCH);
@@ -423,8 +434,9 @@ impl Rtl8922a {
         self.w32_mask(R_BE_DRV_INFO_OPTION, B_BE_DRV_INFO_PHYRPT_EN, en as u32)
     }
 
-    /// rtw8922a_btc_init_cfg (안테나 2개, 경로 B를 블루투스와 나눠 씀): GNT_WL이 내려가도 Wi-Fi 수신은
-    /// 통과하게 하는 RF 송수신 마스크, Wi-Fi 높은 우선순위 프레임, 끊기 표.
+    /// rtw8922a_btc_init_cfg (two antennas, path B shared with Bluetooth): an RF transmit/receive
+    /// mask that lets Wi-Fi reception through even while GNT_WL is low, Wi-Fi's high-priority
+    /// frames, and the break table.
     fn btc_init_cfg(&self) -> io::Result<()> {
         for path in 0..2 {
             self.write_rf(path, RR_LUTWE, RFREG_MASK, 1 << 17)?;
@@ -445,8 +457,8 @@ impl Rtl8922a {
         self.w32(R_BTC_ZB_BREAK_TBL, 0xf0ff_ffff)
     }
 
-    /// rtw89 coex의 BTC_ANT_WONLY: 두 대역 모두 GNT_WL을 소프트웨어로 1, GNT_BT를 0, WL_ACT를 1
-    /// (_set_gnt(BTC_GNT_SW_HI, BTC_GNT_SW_LO, BTC_WLACT_SW_HI) → rtw89_mac_cfg_gnt_v2).
+    /// BTC_ANT_WONLY in rtw89's coex: on both bands, GNT_WL to 1, GNT_BT to 0 and WL_ACT to 1 by
+    /// software (_set_gnt(BTC_GNT_SW_HI, BTC_GNT_SW_LO, BTC_WLACT_SW_HI) → rtw89_mac_cfg_gnt_v2).
     fn btc_wl_only(&self) -> io::Result<()> {
         let bt_sw = B_BE_GNT_BT_BB0_SWCTRL
             | B_BE_GNT_BT_RX_BB0_SWCTRL
@@ -490,7 +502,7 @@ impl Rtl8922a {
         self.pw32_mask(R_AFEDAC1 + o, B_AFEDAC1, d1)
     }
 
-    /// rtw8922a_set_syn01(RF_SYN_ON_OFF): 합성기는 경로 A 것만 켭니다.
+    /// rtw8922a_set_syn01(RF_SYN_ON_OFF): turns on path A's synthesizer only.
     fn set_syn_a_only(&self) -> io::Result<()> {
         if self.cv == CHIP_CAV {
             for v in [3, 2, 3] {
@@ -502,9 +514,10 @@ impl Rtl8922a {
         self.write_rf(1, RR_POW, RR_POW_SYN_V1, 0)
     }
 
-    /// rtw8922a_chlk_reload: 이 채널의 RF 보정 표를 고르고 BB/RF가 그 표를 쓰게 합니다.
+    /// rtw8922a_chlk_reload: picks the RF calibration table for this channel and has BB and RF use
+    /// it.
     fn chlk_reload(&self, c: &Chan) -> io::Result<()> {
-        // rtw89_rfk_chan_lookup: 같은 채널이 있으면 그것, 없으면 맨 앞.
+        // rtw89_rfk_chan_lookup: the one with the same channel, else the first.
         let mut tbl = self.rfk_tbl.lock().unwrap();
         let idx = tbl.iter().position(|t| t.as_ref() == Some(c)).unwrap_or(0);
         tbl[idx] = Some(*c);
@@ -521,7 +534,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// RF 보정 표의 채널들 ([Rtl8922a::chlk_reload]가 고른 자리).
+    /// The channels of the RF calibration tables (in the places [Rtl8922a::chlk_reload] picked).
     pub(super) fn rfk_table(&self) -> [Option<Chan>; RFK_TABLES] {
         *self.rfk_tbl.lock().unwrap()
     }
@@ -536,7 +549,7 @@ impl Rtl8922a {
         self.xtal_si_write(XTAL_SI_XTAL_PLL, v | 0x38, 0xff)
     }
 
-    /// rtw8922a_hal_reset (송신 스케줄러 멈춤은 아직 송신이 없어 뺐습니다).
+    /// rtw8922a_hal_reset (without stopping the transmit scheduler, as nothing is sent yet).
     fn hal_reset(&self, band: Band, enter: bool) -> io::Result<()> {
         if enter {
             self.cfg_ppdu_status(false)?;
@@ -598,13 +611,13 @@ impl Rtl8922a {
         self.pw32_mask(R_TXPWR_RSTB, B_TXPWR_RSTB, 1)
     }
 
-    /// rtw8922a_ctrl_trx_path(RF_PATH_AB, 2, RF_PATH_AB, 2)의 PHY 0 부분.
+    /// The PHY 0 part of rtw8922a_ctrl_trx_path(RF_PATH_AB, 2, RF_PATH_AB, 2).
     fn ctrl_trx_path(&self) -> io::Result<()> {
         self.pw32_mask(R_MAC_SEL, B_MAC_SEL, 0)?;
         for (a, v) in TX_PATH_AB {
             self.w32(a, v)?;
         }
-        // rtw8922a_ctrl_rx_path_tmac: EDCCA 보고가 이상해지지 않게 먼저 0.
+        // rtw8922a_ctrl_rx_path_tmac: 0 first, so that the EDCCA report doesn't go wrong.
         self.pw32_mask(R_ANT_CHBW, B_ANT_RX_SG0, 0)?;
         self.pw32_mask(R_ANT_CHBW, B_ANT_RX_SG0, 3)?;
         self.pw32_mask(R_FC0INV_SBW, B_RX_1RCCA, 3)?;
@@ -630,7 +643,7 @@ impl Rtl8922a {
         Ok(())
     }
 
-    /// rtw8922a_set_digital_pwr_comp (두 경로, 2 스트림)
+    /// rtw8922a_set_digital_pwr_comp (two paths, 2 streams)
     fn digital_pwr_comp(&self, band: Band) -> io::Result<()> {
         let (a, b) = if band == Band::G2 {
             (&PWR_COMP_2G_S0, &PWR_COMP_2G_S1)
@@ -669,9 +682,10 @@ impl Rtl8922a {
         self.w32_mask(R_BE_MUEDCA_EN, B_BE_SIFS_MACTXEN_TB_T1_MASK, tb)
     }
 
-    /// 같은 중심과 폭에서 주 20 MHz 채널만 바꿉니다: MAC이 보내는 부대역, BB의 주 채널과 채널 색인.
-    /// RF, 이득, 보정 표는 중심으로 정해져 그대로라 USB 전송 몇 번이면 됩니다 (AWDL 상대의 슬롯을 따라
-    /// 80 MHz 안에서 옮길 때).
+    /// Changes only the primary 20 MHz channel, keeping the centre and the width: the subband the
+    /// MAC sends in, and the BB's primary channel and channel index. RF, gain and the calibration
+    /// table depend on the centre and stay, so it takes only a few USB transfers (for following an
+    /// AWDL peer's slots within the 80 MHz).
     pub fn set_primary(&self, c: &Chan) -> io::Result<()> {
         self.w32(R_BE_TX_SUB_BAND_VALUE, tx_sub_band(c))?;
         let prich = if c.bw == Bw::B20 { 0 } else { c.pri_sb() };
@@ -694,7 +708,7 @@ impl Rtl8922a {
         self.pw32_mask(R_RXCCA_BE1, B_RXCCA_BE1_DIS, !is_2g as u32)?;
         self.pw32_mask(R_UPD_CLK_ADC, B_ENABLE_CCK, is_2g as u32)?;
         self.pw32_mask(R_PD_ARBITER_OFF, B_PD_ARBITER_OFF, !is_2g as u32)?;
-        // rtw8922a_spur_elimination: 8922A는 알려진 잡음 주파수가 없어 노치를 끕니다.
+        // rtw8922a_spur_elimination: the 8922A has no known spur frequencies, so the notch is off.
         self.pw32_mask(R_S0S1_CSI_WGT, B_S0S1_CSI_WGT_EN, 0)?;
         for a in [0x41a0, 0x41ac, 0x45a0, 0x45ac] {
             self.pw32_mask(a, 0x1000, 0)?;
@@ -703,7 +717,8 @@ impl Rtl8922a {
         self.tssi_reset()
     }
 
-    /// rtw8922a_ctrl_ch (eFuse의 수신 이득 보정은 아직 읽지 않아 rtw89에서 그 값이 없을 때처럼 건너뜁니다).
+    /// rtw8922a_ctrl_ch (the eFuse's receive gain correction isn't read yet, so it is left out, as
+    /// rtw89 does without those values).
     fn ctrl_ch(&self, c: &Chan) -> io::Result<()> {
         let is_2g = c.band == Band::G2;
         for path in 0..2 {
@@ -738,7 +753,7 @@ impl Rtl8922a {
         self.pw32_mask(R_MAC_PIN_SEL, B_CH_IDX_SEG0, c.chan_idx())
     }
 
-    /// rtw8922a_set_gain: LNA/TIA 이득과 수신 세기 보정.
+    /// rtw8922a_set_gain: LNA/TIA gain and received strength corrections.
     fn set_gain(&self, c: &Chan, path: usize) -> io::Result<()> {
         let g = &*self.gain;
         let band = c.gain_band();
@@ -787,7 +802,7 @@ impl Rtl8922a {
         self.pw32_mask(R_FC0, B_BW40_2XFFT, (c.bw == Bw::B40) as u32)
     }
 
-    /// rtw8922a_ctl_band_ch_bw: 두 경로의 RF 0x18(과 그 사본)에 채널을 씁니다.
+    /// rtw8922a_ctl_band_ch_bw: writes the channel to RF 0x18 (and its copies) on both paths.
     fn set_channel_rf(&self, c: &Chan) -> io::Result<()> {
         let addrs = [RR_CFGCH, RR_CFGCH_V1];
         let mut regs = [[0u32; 2]; 2];
@@ -842,7 +857,7 @@ mod tests {
         assert_eq!(c.freq(), 6025);
         assert_eq!(c.pri_sb(), 4);
         assert_eq!(c.txsb(Bw::B20), 4);
-        // rtw89_phy_get_txsb의 식 그대로 ((pri - center + 12) / 8).
+        // Exactly as rtw89_phy_get_txsb has it ((pri - center + 12) / 8).
         assert_eq!(c.txsb(Bw::B40), 1);
         assert_eq!(c.txsb(Bw::B80), 1);
         assert_eq!(c.chan_idx(), 0x78);

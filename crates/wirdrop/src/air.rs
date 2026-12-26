@@ -1,23 +1,25 @@
-//! owly의 [Air]를 UDP로: 중계 프로세스(usbfwd)가 USB 어댑터에서 AWDL 프레임을 잡아 넘기고, 우리
-//! 프레임을 내보냅니다.
+//! owly's [Air] over UDP: the relay process (usbfwd) passes on the AWDL frames the USB adapter
+//! hears, and sends ours.
 //!
-//! 데이터그램은 양쪽 모두 4바이트 머리로 시작합니다.
-//! - 무선 → 호스트: 1, RSSI (i8, 모르면 -128), 프레임 길이 (u16 LE), 그다음 MAC 헤더부터의 802.11
-//!   프레임 (FCS 없이).
-//! - 호스트 → 무선: 1, 속도 (500 kbit/s 단위, 또는 0x80 | HT MCS), ACK 없음 표시, 0, 그다음 프레임.
+//! Datagrams start with a 4-byte header, both ways.
+//! - Radio → host: 1, RSSI (i8, -128 if unknown), frame length (u16 LE), then the 802.11 frame from
+//!   its MAC header on (without the FCS).
+//! - Host → radio: 1, rate (in 500 kbit/s, or 0x80 | HT MCS), no-ACK flag, 0, then the frame.
 //!
-//! 0 네 바이트짜리 데이터그램은 호스트가 어디서 듣는지 중계기에 알립니다.
+//! A datagram of four zero bytes tells the relay where the host listens.
 //!
-//! 무선 → 호스트 데이터그램에는 중계기가 USB 전송 하나에서 꺼낸 프레임들이 잇달아 들고, 호스트 → 무선은
-//! 2, 속도, ACK 없음 표시, 0, 프레임 길이 (u16 LE), 프레임을 잇달아 담습니다: 깨어날 때마다 쌓인 것을 한
-//! 데이터그램으로 (받기 1.26 GB에 프레임마다 시스템 호출과 스레드 깨우기가 양쪽에 수십만 번이었습니다).
+//! A radio → host datagram holds all the frames the relay took from one USB transfer, one after the
+//! other. Host → radio, 2, rate, no-ACK flag, 0, frame length (u16 LE) and the frame repeat, one
+//! after the other: each wake-up sends all that has gathered in one datagram (receiving 1.26 GB had
+//! taken hundreds of thousands of system calls and thread wake-ups on each side, one per frame).
 //!
-//! 호스트 → 무선 3, 채널, 0, 0은 무선을 같은 80 MHz 안의 그 주 채널로 옮깁니다 (그 전에 보낸 프레임 뒤에).
+//! Host → radio 3, channel, 0, 0 moves the radio to that primary channel within the same 80 MHz,
+//! after the frames sent before it.
 //!
 //! Radio → host 4, 0, 0, 0, then a u64 LE: how many of our frames usbfwd has handed to the radio so
-//! far ([TAKEN_REPORT]). With it the host keeps at most [UdpAir::open]'s `in_flight` frames on their
-//! way: what it sent faster than the air carries waited in usbfwd's socket buffer (megabytes, about
-//! a second on the phone), where nothing could go ahead of it, a TCP resend included.
+//! far ([TAKEN_REPORT]). With it the host keeps at most [UdpAir::open]'s `in_flight` frames on
+//! their way: what it sent faster than the air carries waited in usbfwd's socket buffer (megabytes,
+//! about a second on the phone), where nothing could go ahead of it, a TCP resend included.
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -30,11 +32,12 @@ use owly_awdl::driver::{Air, Received};
 use owly_awdl::{Channel, Frame, TxRate};
 use tokio::sync::mpsc;
 
-/// 루프백 소켓의 받기·보내기 버퍼 (usbfwd 쪽과 같은 크기). Windows 기본값(64 KB)에는 iPhone이
-/// 묶어 보내는 A-MSDU(약 5.5 KB)가 열 개 남짓만 들어가서, 받는 스레드가 1 ms만 밀려도 넘친
-/// 프레임이 아무 기록 없이 버려지고 iPhone은 그 구멍마다 TCP를 다시 보내며 속도를 줄입니다.
+/// Receive and send buffers of the loopback socket, the same size as usbfwd's. A small one (64 KB)
+/// holds only about ten of the A-MSDUs an iPhone sends (about 5.5 KB each), so whenever the
+/// receiving thread fell 1 ms behind, frames were dropped without a trace, and the iPhone resent
+/// them over TCP and slowed down.
 const SOCK_BUF: i32 = 8 << 20;
-/// 호스트 → 무선 데이터그램 하나에 담는 바이트 (UDP 한도 65507 아래).
+/// Bytes put into one host → radio datagram (under UDP's limit of 65507).
 const OUT_MAX: usize = 60_000;
 /// The first byte of usbfwd's count of the frames it took (see the module's notes).
 const TAKEN_REPORT: u8 = 4;
@@ -81,9 +84,9 @@ impl Taken {
 
 pub struct UdpAir {
     rx: mpsc::Receiver<Vec<Received>>,
-    /// 받는 스레드가 한꺼번에 넘긴 것 가운데 남은 프레임.
+    /// What is left of the frames the receiving thread handed over at once.
     queue: VecDeque<Received>,
-    /// 다음 flush까지 모으는 호스트 → 무선 프레임들.
+    /// Host → radio frames gathered until the next flush.
     out: Vec<u8>,
     sock: UdpSocket,
     peer: SocketAddr,
@@ -113,9 +116,9 @@ pub struct UdpAir {
 }
 
 impl UdpAir {
-    /// local에서 peer의 중계기를 기다립니다. Unicast data waits (in the node, which keeps it for its
-    /// peer's next slot) while `in_flight` frames are on their way to the radio, once usbfwd says how
-    /// many it took; 0 sends every frame at once.
+    /// Waits on `local` for the relay at `peer`. Unicast data waits (in the node, which keeps it
+    /// for its peer's next slot) while `in_flight` frames are on their way to the radio, once
+    /// usbfwd says how many it took; 0 sends every frame at once.
     pub fn open(local: SocketAddr, peer: SocketAddr, in_flight: u64) -> io::Result<UdpAir> {
         let sock = UdpSocket::bind(local)?;
         let (before, after) = tune(&sock);
@@ -133,11 +136,11 @@ impl UdpAir {
         std::thread::Builder::new().name("udp-air-rx".into()).spawn(move || {
             let mut buf = vec![0u8; 65536];
             while !stopped.load(Relaxed) {
-                // 멈추라는 표시를 보려고 200 ms마다 깨어납니다 (받기 시간 제한은 데이터그램을 삼킵니다: [readable]).
+                // Wakes up every 200 ms to look for the stop flag.
                 if !readable(&reader, 200) {
                     continue;
                 }
-                // 와 있는 데이터그램을 모두 한 묶음으로: 노드를 한 번만 깨웁니다.
+                // All the datagrams waiting, as one batch: the node wakes up once.
                 let mut batch = Vec::new();
                 while let Ok((n, from)) = reader.recv_from(&mut buf) {
                     // Any program on the machine can send here: only usbfwd's frames came by air.
@@ -179,15 +182,17 @@ impl UdpAir {
                 }
                 let n = batch.len() as u64;
                 n_got.fetch_add(n, Relaxed);
-                // 받는 쪽이 밀리면 버립니다: AWDL 노드가 늦게 받는 것보다 낫습니다.
+                // Dropped if the receiving side is behind: better than the AWDL node getting them
+                // late.
                 if rx_in.try_send(batch).is_err() {
                     n_dropped.fetch_add(n, Relaxed);
                 }
             }
         })?;
-        // 소켓은 막히는 모드로 둡니다: try_clone은 같은 소켓을 가리켜 non-blocking 설정도 함께
-        // 바뀌므로, 켜면 위 스레드의 recv_from이 기다리지 않고 헛돌며 CPU 코어 하나를 다 씁니다.
-        // 루프백 UDP 보내기는 막히지 않습니다 (받는 쪽이 가득 차면 거기서 버립니다).
+        // The socket stays blocking: a try_clone is the same socket, so making it non-blocking
+        // would do the same to the thread above, whose recv_from would then spin instead of waiting
+        // and use up a CPU core. Sending over loopback UDP doesn't block (if the receiver is full,
+        // it drops there).
         Ok(UdpAir {
             rx,
             queue: VecDeque::new(),
@@ -318,7 +323,8 @@ impl Air for UdpAir {
         if let Some(f) = self.queue.pop_front() {
             return Ok(f);
         }
-        // 기다린 뒤 돌려주기까지 다른 await가 없으므로, select!가 이 future를 버려도 프레임을 잃지 않습니다.
+        // No other await between this wait and the return, so a select! that drops this future
+        // loses no frames.
         let batch = self.rx.recv().await.ok_or_else(|| io::Error::other("the UDP radio stopped"))?;
         self.queue.extend(batch);
         self.queue.pop_front().ok_or_else(|| io::Error::other("an empty batch"))
@@ -348,7 +354,7 @@ impl Air for UdpAir {
         let len = (frame.bytes.len() as u16).to_le_bytes();
         self.out.extend_from_slice(&[2, rate, frame.no_ack as u8, 0, len[0], len[1]]);
         self.out.extend_from_slice(&frame.bytes);
-        // 동기 TLV와 타임스탬프를 담은 액션 프레임은 바로 내보냅니다.
+        // Action frames carry the sync TLVs and timestamps, so they go out at once.
         if frame.is_action() {
             self.flush();
         }

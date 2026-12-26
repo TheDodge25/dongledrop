@@ -1,7 +1,8 @@
-//! 주기적으로 도는 동적 조정 (rtw88의 2초마다 도는 watchdog): 오경보와 가장 약한 상대의 신호로
-//! 정하는 동적 초기 이득 (phy.c rtw_phy_dig), 그것을 따르는 EDCCA 문턱 (rtw8822b_adaptivity), 칩
-//! 온도에 맞춘 송신 출력 추적과 많이 어긋났을 때의 IQK 재실행 (rtw8822b_pwr_track). rtw88에서
-//! BSD-3-Clause로 옮겼습니다.
+//! Adjustments made from time to time (rtw88's watchdog, every 2 s): the dynamic initial gain, set
+//! by false alarms and the weakest peer's signal (rtw_phy_dig in phy.c), the EDCCA threshold that
+//! follows it (rtw8822b_adaptivity), and tracking of the transmit power by the chip's temperature,
+//! with another IQK once it has drifted far (rtw8822b_pwr_track). Ported from rtw88 under
+//! BSD-3-Clause.
 use std::io;
 
 use crate::rtl8822b::Rtl8822b;
@@ -25,8 +26,9 @@ const EDCCA_IGI_L2H_DIFF: i32 = 8;
 const EDCCA_L2H_H2L_DIFF_NORMAL: i32 = 8;
 const IQK_THRESHOLD: u8 = 8;
 const RF_T_METER: u32 = 0x42;
-/// 5 GHz 출력 추적 (8822B의 두 경로와 모든 5 GHz 대역에 같음, RFE 형식 0 표): 보정 때보다 차가울
-/// 때(n)와 뜨거울 때(p) 온도 차에 따른 송신 출력 지수 단계.
+/// 5 GHz power tracking (the same for both of the 8822B's paths and every 5 GHz band; the table for
+/// RFE type 0): transmit power index steps by how much colder (n) or hotter (p) the chip is than
+/// when it was calibrated.
 const PWRTRK_5G_N: [u8; 30] = [
     0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 13, 14, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 22,
 ];
@@ -38,21 +40,22 @@ const TXSCALE: [u32; 37] = [
     0x197, 0x1af, 0x1c8, 0x1e3, 0x200, 0x21e, 0x23e, 0x261, 0x285, 0x2ab, 0x2d3, 0x2fe, 0x32b, 0x35c, 0x38e, 0x3c4, 0x3fe,
 ];
 
-/// rtw_phy_rf_power_2_rssi: 경로별 출력(dBm)을 rtw88의 0-100 RSSI로.
+/// rtw_phy_rf_power_2_rssi: each path's power (dBm) as rtw88's RSSI of 0 to 100.
 pub fn rssi_of(power: &[i8]) -> u8 {
     let lin: f32 = power.iter().map(|&p| 10f32.powf(p.clamp(-100, 0) as f32 / 10.0)).sum::<f32>() / power.len() as f32;
     (100.0 + 10.0 * lin.log10()).clamp(0.0, 100.0) as u8
 }
 
-/// 조정들이 실행 사이에 이어 가는 상태.
+/// What the adjustments carry from one run to the next.
 #[derive(Debug, Default)]
 pub struct Dm {
-    /// EDCCA 문턱이 IGI를 따르게 합니다 (rtw88의 평소 적응 모드). 끄면 올리기 때의 최댓값에 두어,
-    /// 진짜 Wi-Fi 프리앰블만 우리 송신을 막습니다.
+    /// Let the EDCCA threshold follow the IGI (rtw88's normal adaptivity mode). Off, it stays at
+    /// the maximum set at bring-up, and only real Wi-Fi preambles hold back our transmissions.
     pub edcca: bool,
-    /// 칩 온도에 맞춰 송신 출력을 추적합니다 (efuse의 속도별 출력에 맞춘 rtw88의 표라, 높은 고정
-    /// 지수 위에 더하면 PA가 선형 범위를 넘습니다). 온도계는 어느 쪽이든 읽어 로그에 남기고,
-    /// 어긋나면 IQK를 다시 돌립니다.
+    /// Track the transmit power by the chip's temperature (the table is rtw88's, meant for the
+    /// efuse's per-rate power; on top of a high fixed index it takes the PA out of its linear
+    /// range). Either way the thermometer is read and logged, and IQK runs again once it has
+    /// drifted.
     pub pwr_track: bool,
     igi_history: [u8; 4],
     fa_history: [u32; 4],
@@ -63,7 +66,7 @@ pub struct Dm {
     min_rssi: u8,
     pre_min_rssi: u8,
     started: bool,
-    // 출력 추적
+    // Power tracking
     trk_triggered: bool,
     trk_init_done: bool,
     thermal_ewma: u32,
@@ -72,7 +75,7 @@ pub struct Dm {
     default_ofdm: u8,
 }
 
-/// 한 번의 실행이 본 것과 한 것 (로그용).
+/// What one run saw and did (for the log).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DmReport {
     pub false_alarms: u32,
@@ -83,8 +86,8 @@ pub struct DmReport {
 }
 
 impl Rtl8822b {
-    /// watchdog 한 번. `min_rssi`는 상대가 있으면 가장 약한 상대의 0-100 RSSI, `tx_power`는 쓰고
-    /// 있는 고정 송신 출력 지수입니다.
+    /// One run of the watchdog. `min_rssi` is the RSSI (0 to 100) of the weakest peer, if there is
+    /// one, and `tx_power` the fixed transmit power index in use.
     pub fn watchdog(&self, dm: &mut Dm, min_rssi: Option<u8>, tx_power: u8) -> io::Result<DmReport> {
         let r = &self.regs;
         if !dm.started {
@@ -137,14 +140,14 @@ impl Rtl8822b {
             igi = cur;
         }
         rep.igi = igi;
-        // ---- EDCCA (평소 모드): 문턱이 IGI를 따릅니다
+        // ---- EDCCA (normal mode): the threshold follows the IGI
         if dm.edcca {
             let l2h = (igi as i32 + EDCCA_IGI_L2H_DIFF).max(EDCCA_TH_L2H_LB);
             let h2l = l2h - EDCCA_L2H_H2L_DIFF_NORMAL;
             r.w32m(0x8a4, 0xff, l2h as u32 & 0xff)?;
             r.w32m(0x8a4, 0xff00, h2l as u32 & 0xff)?;
         }
-        // ---- 출력 추적: 온도계를 켜고 다음 실행에 읽습니다
+        // ---- Power tracking: starts the thermometer, for the next run to read
         if self.efuse.thermal_meter != 0xff {
             if !dm.trk_triggered {
                 r.rf_write(0, RF_T_METER, (1 << 17) | (1 << 16), 0x03)?;
@@ -159,7 +162,7 @@ impl Rtl8822b {
         Ok(rep)
     }
 
-    /// rtw_phy_dig_check_damping: IGI가 오경보에 맞서 출렁이기 시작하면 붙잡습니다.
+    /// rtw_phy_dig_check_damping: holds the IGI once it starts to swing against false alarms.
     fn dig_damping(&self, dm: &mut Dm) -> bool {
         if dm.damping {
             let diff = dm.min_rssi.abs_diff(dm.damping_rssi);
@@ -185,8 +188,9 @@ impl Rtl8822b {
         damping
     }
 
-    /// rtw8822b_phy_pwrtrack: efuse 보정과의 온도 차만큼 경로마다 송신 AGC / BB 스윙을 옮기고,
-    /// 8단계 넘게 어긋나면 IQK를 다시 돌립니다. IQK를 돌렸는지 돌려줍니다.
+    /// rtw8822b_phy_pwrtrack: moves each path's transmit AGC and BB swing by the difference in
+    /// temperature from the efuse's calibration, and runs IQK again when it is off by more than 8
+    /// steps. Returns whether IQK ran.
     fn pwr_track(&self, dm: &mut Dm, thermal: u8, tx_power: u8) -> io::Result<bool> {
         let r = &self.regs;
         // DECLARE_EWMA(thermal, 10, 4)
@@ -213,7 +217,7 @@ impl Rtl8822b {
                 continue;
             }
             dm.delta_idx[path] = idx;
-            // rtw8822b_txagc_swing_offset: 송신 AGC로 15단계까지, 나머지는 BB 스윙으로.
+            // rtw8822b_txagc_swing_offset: up to 15 steps by transmit AGC, the rest by BB swing.
             let offset = 0x3fu8.saturating_sub(tx_power.min(0x3f)).min(0xf) as i8;
             let def = dm.default_ofdm as i32;
             let (agc, swing) = if idx >= 0 {

@@ -1,8 +1,8 @@
-//! USB 벌크 IN으로 오는 묶음을 패킷으로 나눕니다 (rtw89_usb_rx_handler, rtw89_core_query_rxdesc_v2).
-//! 한 번의 읽기에 여러 패킷이 16바이트 정렬로 이어지고, 패킷마다 24바이트(짧은) 또는 40바이트(긴)
-//! 서술자가 앞에 붙습니다.
+//! Splits what comes in over USB bulk IN into packets (rtw89_usb_rx_handler,
+//! rtw89_core_query_rxdesc_v2). One read has several packets, aligned to 16 bytes, each after a
+//! descriptor of 24 bytes (short) or 40 bytes (long).
 
-/// 패킷 종류 (rtw89_core_rx_type).
+/// Packet types (rtw89_core_rx_type).
 pub const RX_TYPE_WIFI: u8 = 0;
 pub const RX_TYPE_PPDU_STAT: u8 = 1;
 pub const RX_TYPE_C2H: u8 = 10;
@@ -19,7 +19,7 @@ fn bits(v: u32, hi: u32, lo: u32) -> u32 {
     (v >> lo) & ((1u32 << (hi - lo + 1)) - 1)
 }
 
-/// RX 서술자에서 쓰는 값들.
+/// The values used from the RX descriptor.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RxDesc {
     pub kind: u8,
@@ -27,11 +27,11 @@ pub struct RxDesc {
     pub icv_err: bool,
     pub a1_match: bool,
     pub ampdu: bool,
-    /// 802.11 프레임 종류 (0 관리, 1 제어, 2 데이터).
+    /// The 802.11 frame type (0 management, 1 control, 2 data).
     pub frame_type: u8,
     /// 0 = 20 MHz, 1 = 40, 2 = 80, 3 = 160, 4 = 320.
     pub bw: u8,
-    /// rtw89 속도 부호 (BE_RXD_RX_DATARATE: 위 비트가 방식, 아래가 MCS/NSS).
+    /// rtw89's rate code (BE_RXD_RX_DATARATE: the upper bits are the mode, the lower MCS and NSS).
     pub rate: u16,
     pub gi_ltf: u8,
     pub ppdu_type: u8,
@@ -40,7 +40,8 @@ pub struct RxDesc {
     pub free_run: u32,
 }
 
-/// 묶음 하나의 패킷들을 차례로 f(서술자, 내용)에 넘깁니다. 잘린 끝은 버립니다.
+/// Passes the packets of one read to `f` (descriptor, content), one after the other. Drops a
+/// cut-off end.
 pub fn packets<'a>(buf: &'a [u8], mut f: impl FnMut(&RxDesc, &'a [u8])) {
     let mut at = 0;
     while at + RXD_SHORT <= buf.len() {
@@ -79,7 +80,7 @@ pub fn packets<'a>(buf: &'a [u8], mut f: impl FnMut(&RxDesc, &'a [u8])) {
     }
 }
 
-/// 펌웨어 메시지 (C2H) 머리말: 분류, 묶음, 기능, 내용.
+/// A firmware message (C2H) header: category, class, function, content.
 #[derive(Debug)]
 pub struct C2h<'a> {
     pub cat: u8,
@@ -102,7 +103,8 @@ pub fn c2h(data: &[u8]) -> Option<C2h<'_>> {
     })
 }
 
-/// PPDU 상태(rtw89_core_rx_process_mac_ppdu, rtw89_core_update_phy_ppdu)에서 경로 A, B의 세기 (dBm).
+/// The strength on paths A and B (dBm) in a PPDU's status (rtw89_core_rx_process_mac_ppdu,
+/// rtw89_core_update_phy_ppdu).
 pub fn ppdu_power(data: &[u8]) -> Option<[i8; 2]> {
     let w0 = le32(data.get(..4)?, 0);
     if w0 & (1 << 27) != 0 {

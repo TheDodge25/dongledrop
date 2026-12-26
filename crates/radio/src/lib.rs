@@ -1,16 +1,18 @@
-//! wirdrop-radio: Realtek USB Wi-Fi 어댑터를 사용자 모드에서 WinUSB로 구동합니다. RTL8822BU /
-//! RTL8812BU(예: TP-Link Archer T3U Nano)와 RTL8912AU(예: ipTIME BE6500UA). 어댑터의 하드웨어 ACK와
-//! Block Ack 응답기가 우리 주소에 대해 일하는 상태로 AWDL 프레임을 보내고 받습니다.
+//! wirdrop-radio: drives Realtek USB Wi-Fi adapters from user mode, over usbfs. The RTL8822BU /
+//! RTL8812BU (such as the TP-Link Archer T3U Nano) and the RTL8912AU (such as the ipTIME BE6500UA).
+//! It sends and receives AWDL frames with the adapter's hardware ACK and Block Ack responders
+//! working for our address.
 //!
-//! 올리기(전원 시퀀스, 펌웨어 다운로드, MAC/BB/RF 설정, 채널 전환, 서술자)는 Linux rtw88과 rtw89에서
-//! BSD-3-Clause 라이선스로 옮겼습니다 (NOTICE.md 참고). 펌웨어는 linux-firmware의 Realtek
-//! rtw8822b_fw.bin과 rtw8922a_fw-4.bin이고, 수정 없이 재배포할 수 있습니다
-//! (firmware/LICENCE.rtlwifi_firmware.txt).
+//! Bringing it up (power sequence, firmware download, MAC/BB/RF setup, channel changes,
+//! descriptors) is ported from Linux's rtw88 and rtw89 under the BSD-3-Clause licence (see
+//! NOTICE.md). The firmware is Realtek's rtw8822b_fw.bin and rtw8922a_fw-4.bin from linux-firmware,
+//! which may be redistributed unmodified (firmware/LICENCE.rtlwifi_firmware.txt).
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
 pub mod chip;
 pub mod dm;
-// rtw88에서 생성한 표: 손으로 고치거나 rustfmt로 정렬하지 않습니다 (tools/gen_rtw88.py가 다시 만듭니다).
+// Tables generated from rtw88: not edited by hand or formatted (tools/gen_rtw88.py makes them
+// again).
 #[rustfmt::skip]
 mod generated;
 pub mod radio;

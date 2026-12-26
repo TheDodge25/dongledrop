@@ -1,8 +1,9 @@
-//! 송신기와 수신기를 이 PC 안(::1)에서 맞붙이는 회귀 테스트입니다. 무선 없이 AirDrop 프로토콜
-//! 쪽(TLS, /Ask, 압축 묶음, 받은 파일 저장)이 깨지지 않았는지 봅니다. 앱과 같은 설정
-//! ([airdrop::receiver_config], [airdrop::sender_config])을 씁니다.
+//! Regression tests that run a sender against a receiver inside this computer (::1), without a
+//! radio: they check that the AirDrop side (TLS, /Ask, the compressed archive, saving received
+//! files) still works, with the settings the app uses ([airdrop::receiver_config],
+//! [airdrop::sender_config]).
 //!
-//! 속도 점검은 따로 돌립니다:
+//! The speed check is run by hand:
 //! cargo test -p wirdrop --release --test loopback -- --ignored --nocapture
 use std::net::{Ipv6Addr, SocketAddrV6};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use wirdrop::owly_airdrop::driver::sender::Sender;
 use wirdrop::owly_airdrop::proto::mdns::RECEIVER_FLAGS;
 use wirdrop::{Identity, Profile, Seat};
 
-/// 테스트마다 따로 쓰는 임시 폴더. 끝나면 지웁니다.
+/// A temporary folder for one test, deleted when it ends.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -30,7 +31,7 @@ impl Scratch {
         self.0.join(rel)
     }
 
-    /// rel에 내용을 쓰고 그 경로를 돌려줍니다 (폴더도 만듭니다).
+    /// Writes `bytes` to `rel` and returns its path (makes the folder too).
     fn write(&self, rel: &str, bytes: &[u8]) -> PathBuf {
         let path = self.path(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -45,7 +46,7 @@ impl Drop for Scratch {
     }
 }
 
-/// 사진이나 영상처럼 거의 압축되지 않는 내용 (xorshift).
+/// Content that hardly compresses, like photos and videos (xorshift).
 fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut x = seed | 1;
     let mut out = Vec::with_capacity(len + 8);
@@ -59,17 +60,17 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
     out
 }
 
-/// 한 번의 전송 결과.
+/// The result of one transfer.
 struct Run {
     outcome: Outcome,
-    /// 받은 것들 (수락했을 때).
+    /// What was received (if accepted).
     received: Option<Vec<PathBuf>>,
-    /// 보내기를 시작한 때부터 끝까지 걸린 시간: 수락을 기다리는 동안 압축이 함께 돌므로 수락부터가
-    /// 아니라 처음부터 잽니다.
+    /// The time from starting to send until the end: compression runs while it waits to be
+    /// accepted, so it is measured from the start and not from the acceptance.
     secs: f64,
 }
 
-/// payload를 보내고, 수신 쪽은 accept대로 답합니다.
+/// Sends `payload`. The receiving side answers as `accept` says.
 async fn transfer(scratch: &Scratch, payload: Payload, accept: bool) -> Run {
     wirdrop::init_tls();
     std::fs::create_dir_all(scratch.path("pc")).unwrap();
@@ -121,7 +122,7 @@ async fn transfer(scratch: &Scratch, payload: Payload, accept: bool) -> Run {
         .expect("the transfer took over two minutes")
 }
 
-/// 받은 것들 가운데 이름이 name인 것.
+/// The one named `name` among what was received.
 fn find<'a>(received: &'a [PathBuf], name: &str) -> &'a Path {
     received
         .iter()
@@ -130,40 +131,41 @@ fn find<'a>(received: &'a [PathBuf], name: &str) -> &'a Path {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn files_and_a_folder_arrive_whole_with_their_korean_names() {
+async fn files_and_a_folder_arrive_whole_with_their_accented_names() {
     let s = Scratch::new("whole");
     let video = noise(6 << 20, 7);
     let photo = noise(300_000, 11);
-    let memo = "회의 메모\n둘째 줄".as_bytes();
-    let files = vec![s.write("out/영상 1.mov", &video), s.write("out/메모.txt", memo)];
-    s.write("out/앨범/사진 1.heic", &photo);
-    let payload = Payload::Files([files, vec![s.path("out/앨범")]].concat());
+    let memo = "Mémo\ndeuxième ligne".as_bytes();
+    let files = vec![s.write("out/vidéo 1.mov", &video), s.write("out/mémo.txt", memo)];
+    s.write("out/été/photo à 1.heic", &photo);
+    let payload = Payload::Files([files, vec![s.path("out/été")]].concat());
 
     let run = transfer(&s, payload, true).await;
     assert_eq!(run.outcome, Outcome::Delivered);
     let got = run.received.expect("nothing was received");
-    assert_eq!(std::fs::read(find(&got, "영상 1.mov")).unwrap(), video);
-    assert_eq!(std::fs::read(find(&got, "메모.txt")).unwrap(), memo);
-    assert_eq!(std::fs::read(find(&got, "앨범").join("사진 1.heic")).unwrap(), photo);
+    assert_eq!(std::fs::read(find(&got, "vidéo 1.mov")).unwrap(), video);
+    assert_eq!(std::fs::read(find(&got, "mémo.txt")).unwrap(), memo);
+    assert_eq!(std::fs::read(find(&got, "été").join("photo à 1.heic")).unwrap(), photo);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declined_ask_writes_nothing() {
     let s = Scratch::new("declined");
-    let file = s.write("out/사진.jpg", &noise(200_000, 3));
+    let file = s.write("out/été.jpg", &noise(200_000, 3));
     let run = transfer(&s, Payload::Files(vec![file]), false).await;
     assert_eq!(run.outcome, Outcome::Declined);
     let left = std::fs::read_dir(s.path("in")).map(|d| d.count()).unwrap_or(0);
     assert_eq!(left, 0, "a declined transfer left files behind");
 }
 
-/// 속도 점검: 큰 파일 하나를 보내고 MB/s를 찍습니다. WIRDROP_MIN_MBPS가 있으면 그보다 느릴 때 실패합니다.
+/// Speed check: sends one large file and prints MB/s. Fails if it is slower than WIRDROP_MIN_MBPS,
+/// if that is set.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "속도 점검: --release로 따로 돌립니다"]
+#[ignore = "a speed check: run it by hand with --release"]
 async fn loopback_throughput() {
     let s = Scratch::new("speed");
     let size = 256usize << 20;
-    let file = s.write("out/큰 영상.mov", &noise(size, 5));
+    let file = s.write("out/grande vidéo.mov", &noise(size, 5));
     let run = transfer(&s, Payload::Files(vec![file]), true).await;
     assert_eq!(run.outcome, Outcome::Delivered);
     let mbps = size as f64 / 1e6 / run.secs.max(0.001);

@@ -1,11 +1,11 @@
-//! 레지스터 접근과, rtw88 코드가 기대는 작은 도우미들.
+//! Register access, and the small helpers that rtw88's code leans on.
 use std::io;
 use std::time::{Duration, Instant};
 
 use crate::generated::regs::*;
 use crate::usb::Usb;
 
-/// 전원 시퀀스 한 단계 (rtw88의 rtw_pwr_seq_cmd, USB 항목만).
+/// One step of a power sequence (rtw88's rtw_pwr_seq_cmd, the USB entries only).
 #[derive(Debug, Clone, Copy)]
 pub struct PwrCmd {
     pub offset: u16,
@@ -46,7 +46,7 @@ pub fn err(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
 }
 
-/// USB 위 88xx 계열 칩의 레지스터 인터페이스.
+/// The register interface of an 88xx chip over USB.
 pub struct Regs {
     pub usb: Usb,
 }
@@ -90,11 +90,11 @@ impl Regs {
         let v = self.r32(a)?;
         self.w32(a, v & !bits)
     }
-    /// rtw_read32_mask: `mask` 아래의 필드를 아래로 밀어서.
+    /// rtw_read32_mask: the field under `mask`, shifted down.
     pub fn r32m(&self, a: u32, mask: u32) -> io::Result<u32> {
         Ok((self.r32(a)? & mask) >> shift_of(mask))
     }
-    /// rtw_write32_mask: `data`를 `mask` 아래의 필드에.
+    /// rtw_write32_mask: `data` into the field under `mask`.
     pub fn w32m(&self, a: u32, mask: u32, data: u32) -> io::Result<()> {
         if mask == u32::MAX {
             return self.w32(a, data);
@@ -106,13 +106,13 @@ impl Regs {
         let v = self.r8(a)? as u32;
         self.w8(a, ((v & !mask) | (((data as u32) << shift_of(mask)) & mask)) as u8)
     }
-    /// rtw_write32s_mask: 0xC00-0xCFF와 0xE00-0xEFF(경로 A와 B)는 배치가 같습니다.
+    /// rtw_write32s_mask: 0xC00-0xCFF and 0xE00-0xEFF (paths A and B) have the same layout.
     pub fn w32sm(&self, a: u32, mask: u32, data: u32) -> io::Result<()> {
         self.w32m(a, mask, data)?;
         self.w32m(a + 0x200, mask, data)
     }
 
-    /// check_hw_ready: `mask` 아래의 필드가 `target`이 될 때까지 (최대 ~10 ms) 확인합니다.
+    /// check_hw_ready: polls until the field under `mask` is `target` (for up to about 10 ms).
     pub fn ready(&self, a: u32, mask: u32, target: u32) -> io::Result<bool> {
         let end = Instant::now() + Duration::from_millis(50);
         loop {
@@ -145,7 +145,7 @@ impl Regs {
         Ok(())
     }
 
-    /// 하위 시퀀스 하나에 대한 rtw_pwr_seq_parser.
+    /// rtw_pwr_seq_parser for one sub-sequence.
     pub fn pwr_seq(&self, seq: &[PwrCmd], cut: u8) -> io::Result<()> {
         let cut_mask = 1u8 << (cut + 1);
         for c in seq {
