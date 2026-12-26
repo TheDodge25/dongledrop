@@ -4,7 +4,7 @@
      (libhopbench.so, receive only). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.dongledrop"
-    android:versionCode="53"
+    android:versionCode="54"
     android:versionName="1.0.1">
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />

@@ -494,22 +494,35 @@ fn a_waiting_radio_goes_to_a_peer_that_only_uses_the_other_80_mhz() {
     assert_eq!(n.sequence().channels(), all_but(44, 2, 149));
 }
 
-/// Config::visit stops for a transfer with a peer on our own channel, so it costs it no slot.
+/// Config::visit stops for a transfer with a peer on our own channel, a small photo's included, so
+/// it costs it no slot, and goes on once it has been quiet for three seconds. A lost segment can
+/// take TCP two to be sent again.
 #[test]
 fn a_transfer_keeps_the_radio_from_visiting() {
     let mut n = visiting(44);
     let t = meet(&mut n, &seq(ONLY_44_SEQ));
-    let t = bulk_from_phone(&mut n, t.plus(200_000), 64);
-    let mut at = t.plus(60_000);
+    let heard = |n: &mut Node, at| feed(n, at, &phone_frame(subtype::PSF, &seq(ONLY_44_SEQ), 400, 64));
+
+    // As much as a /Discover's handshake: not a transfer.
+    let t = bulk_from_phone(&mut n, t.plus(200_000), 6);
+    tick(&mut n, t.plus(60_000));
+    assert_eq!(n.sequence().channels(), all_but(44, 2, 149));
+
+    let mut at = bulk_from_phone(&mut n, t.plus(1_500_000), 12).plus(60_000);
     let mut tuned = on_air(&tick(&mut n, at), 44, &mut Vec::new());
     for _ in 0..SLOTS {
         assert_eq!(n.sequence().channels(), [44; SLOTS]);
         assert_eq!(tuned, 44);
-        bulk_from_phone(&mut n, at, 1);
         at = at.plus(n.clock().next_slot_us(at) + 500);
         tuned = on_air(&tick(&mut n, at), tuned, &mut Vec::new());
     }
-    tick(&mut n, at.plus(1_600_000));
+    // One sent again after a pause: still going.
+    heard(&mut n, at);
+    let last = bulk_from_phone(&mut n, at.plus(1_000_000), 1);
+    tick(&mut n, last.plus(2_800_000));
+    assert_eq!(n.sequence().channels(), [44; SLOTS]);
+    heard(&mut n, last.plus(2_900_000));
+    tick(&mut n, last.plus(3_100_000));
     assert_eq!(n.sequence().channels(), all_but(44, 2, 149));
 }
 

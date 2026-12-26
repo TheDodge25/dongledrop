@@ -270,6 +270,11 @@ const ECHO_PAYLOAD: &[u8] = b"owly";
 /// a 5 GHz channel in two runs of slots, 2 and 3 long when idle: with 5, one is met within 5 rounds
 /// wherever its schedule is, 2 on average; with 1, it could take 7.
 const VISIT_STEP: usize = 5;
+/// [Config::visit] pauses once a TCP run with a peer has this many full-size segments, a small
+/// photo's worth (a /Discover has 3 to 6), until none came for [VISIT_HOLD_US]: longer than TCP
+/// waits to send a lost one again.
+const VISIT_BULK: u32 = 12;
+const VISIT_HOLD_US: u64 = 3_000_000;
 /// Packets waiting longer than this for their slot are dropped.
 const PACKET_EXPIRY_US: u64 = 2_000_000;
 /// A held SYN waits this long for its peer to turn valid.
@@ -331,7 +336,6 @@ fn is_tcp(p: &Ipv6Packet) -> bool {
     p.data.get(6) == Some(&6)
 }
 
-/// Counts a packet to or from `peer` toward its bulk transfer, if it's a full-size TCP segment.
 /// [Config::roam]: where to move our own channel `home` to, given the sequence of the peer that
 /// sends to us: the primary channel of `blocks` where it spends the most slots, if that is more
 /// than it spends on ours. None: stay.
@@ -351,6 +355,12 @@ fn same_block(blocks: &[Vec<Channel>], a: Channel, b: Channel) -> bool {
     blocks.iter().any(|blk| blk.contains(&a) && blk.contains(&b))
 }
 
+/// Whether something, however small, is on its way to or from `peer` ([VISIT_BULK]).
+fn moving(peer: &Peer, now: Time) -> bool {
+    peer.moving.is_some_and(|t| now.since(t) < VISIT_HOLD_US)
+}
+
+/// Counts a packet to or from `peer` toward its bulk transfer, if it's a full-size TCP segment.
 fn note_bulk(peer: &mut Peer, packet: &Ipv6Packet, now: Time) {
     if !is_tcp(packet) || packet.data.len() < BULK_SEGMENT {
         return;
@@ -359,6 +369,9 @@ fn note_bulk(peer: &mut Peer, packet: &Ipv6Packet, now: Time) {
         Some((t, n)) if now.since(t) <= BULK_GAP_US => (now, n.saturating_add(1)),
         _ => (now, 1),
     });
+    if peer.bulk.is_some_and(|(_, n)| n >= VISIT_BULK) || moving(peer, now) {
+        peer.moving = Some(now);
+    }
 }
 
 /// An AWDL node.
@@ -1075,7 +1088,7 @@ impl Node {
             self.busy = self
                 .peers
                 .values()
-                .filter(active)
+                .filter(|p| p.valid && moving(p, now))
                 .any(|p| p.sequence.is_some_and(|theirs| self.meets(&theirs, home)));
             self.follow = next;
         }

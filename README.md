@@ -17,7 +17,7 @@ isn't touched and stays connected, and no root is needed.
 - A USB-C to USB-A (OTG) adapter, to plug it into the phone.
 - An iPhone, iPad or Mac with AirDrop.
 
-It has been tested with a Pixel 8 Pro on Android 17 and an iPad. Other phones, iPhones and Macs should
+It has been tested with a Pixel 8 Pro on Android 17, an iPad and an iPhone. Other phones and Macs should
 work the same way, but haven't been tried yet. If you try one, an [issue](../../issues) that says how
 it went is welcome.
 
