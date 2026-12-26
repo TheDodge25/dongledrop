@@ -6,6 +6,12 @@
 //! acknowledged next to none of it. Once one was running, 2 to 4 of 2,400 sampled frames failed. So
 //! a transfer starts at the slower rate, goes faster after a number of Block Acks, and falls back
 //! when frames get lost.
+//!
+//! It's off unless asked for, because it didn't gain anything overall. Sending 520 MB this way took
+//! 104.7, 41.7 and 34.6 s, against 43.6 s at 1/5 in between. Within one of these sends 2/5 was the
+//! faster rate (17.5 MB/s against 14.7), and in another the slower one (9.8 against 13.9), with a
+//! third to a half of the frames missing from the Block Acks before each fall back. In the first,
+//! the peer hardly answered for 20 s and then ended the Block Ack session.
 
 use std::time::{Duration, Instant};
 

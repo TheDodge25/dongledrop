@@ -31,8 +31,8 @@
 //! --state DIR, --apple-id DIR, --channel N, --no-tx-ampdu (no Block Ack session or A-MPDU towards the
 //! peer), --rx-stbc (announce STBC reception), --beamformee (let the peer beamform towards us),
 //! --data-vht NSS/MCS|off (unicast data rate, default 1/5; off is 54 Mbit/s legacy),
-//! --fast-vht NSS/MCS|off (the rate once a transfer runs well, default 2/5), --stop-file PATH (stop
-//! once this file exists).
+//! --fast-vht NSS/MCS (a faster rate once a transfer runs well, such as 2/5; default none),
+//! --stop-file PATH (stop once this file exists).
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -56,11 +56,6 @@ use wirdrop::{Discovered, Discovery, Identity, Link, LinkConfig, Profile, State}
 /// of 286 A-MPDUs failed at the same signal strength. An idle receiver may listen on one
 /// chain, which a one-stream rate still reaches.
 const DATA_VHT: &str = "1/5";
-
-/// The rate once a transfer runs well, without --fast-vht: the same with two streams. By then the
-/// peer listens on both: of the frames sent at 2/5 in the middle of a transfer, 2 to 4 of 2,400
-/// sampled ones failed.
-const FAST_VHT: &str = "2/5";
 
 /// Prints one line, whatever is in it. Names come from the other device, and the app acts on what
 /// we print: a line break in one could make a line of its own, such as a `saved` with a path of
@@ -253,7 +248,7 @@ async fn run() -> io::Result<()> {
     // `--data-vht off` brings the legacy rate back.
     config.usbfwd.tx_power = args.tx_power;
     config.usbfwd.data_vht = Some(args.data_vht.clone().unwrap_or_else(|| DATA_VHT.into()));
-    config.usbfwd.fast_vht = Some(args.fast_vht.clone().unwrap_or_else(|| FAST_VHT.into()));
+    config.usbfwd.fast_vht = args.fast_vht.clone();
     let started = Instant::now();
     let mut link = tokio::task::spawn_blocking(move || Link::start(config))
         .await

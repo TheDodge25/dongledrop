@@ -720,7 +720,8 @@ impl Relay {
                 self.stats.ba_closed.fetch_add(1, Relaxed);
             }
             p.up = false;
-            log!("Block Ack to {} closed by the peer", mac_str(&f[10..16]));
+            let reason = f.get(28..30).map_or(0, |r| u16::from_le_bytes([r[0], r[1]]));
+            log!("Block Ack to {} closed by the peer (reason {reason})", mac_str(&f[10..16]));
         }
     }
 
