@@ -5,7 +5,7 @@
 //!     host -> radio: [u8 1][u8 rate: in 500 kb/s, or 0x80|MCS][u8 flags: bit0 no ACK][u8 0] + frame
 //!
 //! One radio -> host datagram holds the frames of one USB transfer, one after the other in that
-//! form. Host -> radio may also hold several, each as [u8 2][rate][flags][u8 0][u16 le length] +
+//! form. Host -> radio may also hold several, each as `[u8 2][rate][flags][u8 0][u16 le length]` +
 //! frame. With one datagram per frame, receiving 1.26 GB took hundreds of thousands of system calls
 //! on the two sides.
 //!

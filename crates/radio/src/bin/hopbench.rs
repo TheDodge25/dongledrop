@@ -4,7 +4,7 @@
 //!              [--mode all|both|none|full,fast,lean,lean+xtal+igi+rxpsel+cck] [--prewake-ms N]
 //!              [--interleave] [--spin] [--dump] [--no-rx]
 //!
-//! full: Rtl8822b::set_channel per hop, as WirDrop changes channel today.
+//! full: Rtl8822b::set_channel per hop, as the driver changes channel today.
 //! fast: only the register writes that differ between the channels, toggles kept (hop::plan).
 //! lean: only the end state of the registers that change, toggles dropped (hop::plan_lean).
 //! lean+xtal, lean+igi, lean+rxpsel, lean+cck (and combinations): lean, but replaying that
@@ -25,7 +25,7 @@
 //! change in traffic falls on all of them alike; give a full mode as a control.
 //!
 //! Before the hops it times single USB control transfers (register reads back to back and after
-//! an idle dwell, and register writes of an unchanged value) and, at 80 MHz, WirDrop's
+//! an idle dwell, and register writes of an unchanged value) and, at 80 MHz, the driver's
 //! same-block primary-channel move (Rtl8822b::set_primary, as usbfwd follows a peer within 80 MHz).
 //! --no-rx runs without the receive thread.
 //!
@@ -330,7 +330,7 @@ fn run() -> io::Result<()> {
             }
             print_times("usb register write (unchanged value)", &mut wr, None);
 
-            // WirDrop's same-block move, between the last channel and its neighbour in the block.
+            // The driver's same-block move, between the last channel and its neighbour in the block.
             let home = recs[at].chan;
             if args.bw == 80 {
                 let other = [home.primary + 4, home.primary.wrapping_sub(4)]
@@ -492,7 +492,7 @@ struct Run<'m> {
     mode: &'m Mode,
     /// Plan from channel i to channel j (empty for full).
     plans: Vec<Vec<Vec<hop::Write>>>,
-    /// Time of each write of plans[i][j], in µs, one list per position in the plan.
+    /// Time of each write of `plans[i][j]`, in µs, one list per position in the plan.
     per: Vec<Vec<Vec<Vec<u64>>>>,
     hops: Vec<Hop>,
     errors: u32,

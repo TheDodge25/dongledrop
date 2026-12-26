@@ -474,7 +474,7 @@ impl Rtl8922a {
     }
 
     /// Sends one frame (one in each USB transfer, as rtw89_usb_ops_tx_write). Doesn't wait for the
-    /// transfer to end ([Usb::bulk_write_queued]).
+    /// transfer to end (`Usb::bulk_write_queued`).
     pub fn send(&self, f: &TxFrame) -> io::Result<()> {
         self.send_many(std::slice::from_ref(f), &TxAgg::OFF).map(drop)
     }

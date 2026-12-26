@@ -21,8 +21,8 @@ pub struct Identity {
 
 impl Identity {
     /// The Apple ID AirDrop identity in `dir`: certificate.der, key.pk8.der (PKCS#8) and
-    /// validation_record.cms, with intermediate.der and hashes.txt if there (lines of "email
-    /// <sha256 hex>" and "phone <sha256 hex>").
+    /// validation_record.cms, with intermediate.der and hashes.txt if there (lines of
+    /// `email <sha256 hex>` and `phone <sha256 hex>`).
     ///
     /// Puts the record into [Account::global], and owly sends it in /Discover and /Ask. The
     /// intermediate certificate goes into the TLS chain.
