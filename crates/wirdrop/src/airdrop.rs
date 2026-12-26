@@ -74,7 +74,7 @@ impl Profile {
     pub fn new(name: impl Into<String>, service_id: impl Into<String>) -> Self {
         Profile {
             name: name.into(),
-            model: "Windows".into(),
+            model: "Android".into(),
             service_id: service_id.into(),
             media: Media::default(),
         }
