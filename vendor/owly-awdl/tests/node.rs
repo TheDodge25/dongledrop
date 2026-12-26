@@ -1106,3 +1106,52 @@ fn amsdu_batches_keep_a_peers_packets_in_order() {
     assert!(n.stats().tx_amsdu > 0, "nothing was batched");
     assert!(at.windows(2).all(|w| w[0] < w[1]), "out of order: {at:?}");
 }
+
+/// A peer can end our Block Ack session in the middle of a transfer and not answer for a while: one
+/// that has agreed before is asked again every second. One that never answered is left alone for a
+/// minute after three times.
+#[test]
+fn a_peer_that_agreed_before_is_asked_for_block_acks_again_soon() {
+    for agrees in [false, true] {
+        let mut cfg = node(149, Presence::Fixed).config().clone();
+        cfg.tx_addba = true;
+        let mut n = Node::new(cfg, START);
+        let mut t = meet(&mut n, &seq(PHONE_SEQ));
+        let mut asked = Vec::new();
+        let mut agreed = None;
+        for i in 0..100u16 {
+            t = t.plus(100_000);
+            // Still there, and always on our channel.
+            feed(&mut n, t, &phone_frame(subtype::PSF, &seq([149; SLOTS]), 456 + i, 64));
+            let mut p = tcp_segment();
+            (p.src, p.dst) = (US, PHONE);
+            p.data[8..24].copy_from_slice(&US.link_local().octets());
+            p.data[24..40].copy_from_slice(&PHONE.link_local().octets());
+            let mut a: Vec<Action> = n.handle(Input::Outbound { now: t, packet: p }).collect();
+            a.extend(tick(&mut n, t.plus(1000)));
+            let request = transmits(&a).iter().any(|f| f.to == PHONE && f.bytes[0] == 0xd0 && f.bytes[24..26] == [3, 0]);
+            if request {
+                asked.push(t);
+                if agrees && agreed.is_none() {
+                    agreed = Some(t);
+                    let yes = frame::addba_response_with(PHONE, US, 5, 1, 0x1003, 0, 64, true);
+                    feed(&mut n, t.plus(2000), &yes);
+                    assert_eq!(n.stats().addba_up, 1);
+                }
+            }
+            // It ends the session two seconds later.
+            if agreed.is_some_and(|at| t == at.plus(2_000_000)) {
+                assert_eq!(asked.len(), 1, "asked while the session was open");
+                let mut end = Vec::new();
+                frame::put_header(&mut end, frame::fc::ACTION, US, PHONE, 6);
+                end.extend_from_slice(&[3, 2, 0, 0, 38, 0]);
+                feed(&mut n, t.plus(2000), &end);
+            }
+        }
+        if agrees {
+            assert!((7..=9).contains(&asked.len()), "asked {} times in 10 s", asked.len());
+        } else {
+            assert_eq!(asked.len(), 3);
+        }
+    }
+}

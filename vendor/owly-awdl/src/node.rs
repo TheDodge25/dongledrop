@@ -8,7 +8,7 @@
 //! until the peer is valid, and sends each valid peer an ICMPv6 echo now
 //! and then.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -255,10 +255,14 @@ const PSF_INTERVAL_TU: u16 = 110;
 /// row.
 const PEER_TIMEOUT_US: u64 = 5_000_000;
 /// Our Block Ack request goes again if unanswered after ADDBA_RETRY_US, up to ADDBA_TRIES times;
-/// a peer that refuses or never answers is asked again after ADDBA_BACKOFF_US.
+/// a peer that refuses or never answers is asked again after ADDBA_BACKOFF_US, or after only
+/// ADDBA_AGAIN_US if it has agreed before. A peer that misses a lot can end a session in the middle
+/// of a transfer and not answer for a while: waiting the full minute then, each frame went out on
+/// its own, at 5 to 6 MB/s and not 12.
 const ADDBA_RETRY_US: u64 = 1_000_000;
 const ADDBA_TRIES: u8 = 3;
 const ADDBA_BACKOFF_US: u64 = 60_000_000;
+const ADDBA_AGAIN_US: u64 = 1_000_000;
 /// A Block Ack session is asked for when a packet at least this long goes to the peer: a bulk
 /// transfer. Peers end idle sessions after a few seconds; small packets don't renew them.
 const ADDBA_BULK: usize = 1000;
@@ -407,6 +411,8 @@ pub struct Node {
     stats: Stats,
     /// Our Block Ack sessions toward peers (Config::tx_addba).
     ba_tx: BTreeMap<MacAddr, BaTx>,
+    /// The peers that have agreed to one.
+    ba_agreed: BTreeSet<MacAddr>,
     ba_token: u8,
     /// The peer whose slots on [Config::follow] channels we spend with it, and the sequence we
     /// announce meanwhile.
@@ -458,6 +464,7 @@ impl Node {
             no_overlap: None,
             stats: Stats::default(),
             ba_tx: BTreeMap::new(),
+            ba_agreed: BTreeSet::new(),
             ba_token: 0,
             follow: None,
             next_follow: now,
@@ -584,7 +591,8 @@ impl Node {
             Some(BaTx::Refused { .. }) => 1,
             Some(BaTx::Asked { at, .. }) if now.since(at) < ADDBA_RETRY_US => return,
             Some(BaTx::Asked { tries, .. }) if tries >= ADDBA_TRIES => {
-                self.ba_tx.insert(dst, BaTx::Refused { until: now.plus(ADDBA_BACKOFF_US) });
+                let until = now.plus(self.ask_again_after(dst));
+                self.ba_tx.insert(dst, BaTx::Refused { until });
                 self.stats.addba_refused += 1;
                 return;
             }
@@ -604,6 +612,15 @@ impl Node {
                 no_ack: false,
             },
         });
+    }
+
+    /// How long to leave a peer alone that refused a Block Ack session or didn't answer.
+    fn ask_again_after(&self, peer: MacAddr) -> u64 {
+        if self.ba_agreed.contains(&peer) {
+            ADDBA_AGAIN_US
+        } else {
+            ADDBA_BACKOFF_US
+        }
     }
 
     fn fixed(&self) -> bool {
@@ -668,9 +685,10 @@ impl Node {
             {
                 if status == 0 {
                     self.ba_tx.insert(header.src, BaTx::Up);
+                    self.ba_agreed.insert(header.src);
                     self.stats.addba_up += 1;
                 } else {
-                    let until = now.plus(ADDBA_BACKOFF_US);
+                    let until = now.plus(self.ask_again_after(header.src));
                     self.ba_tx.insert(header.src, BaTx::Refused { until });
                     self.stats.addba_refused += 1;
                 }
@@ -964,6 +982,7 @@ impl Node {
         }
         let peers = &self.peers;
         self.ba_tx.retain(|mac, _| peers.contains_key(mac));
+        self.ba_agreed.retain(|mac| peers.contains_key(mac));
         // Packets for a peer that's gone never go, and would hold up the
         // host until they expired.
         let before = self.unicast.len();
