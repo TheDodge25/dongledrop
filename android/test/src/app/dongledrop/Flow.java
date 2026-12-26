@@ -527,6 +527,7 @@ public class Flow {
                 told(true, "error: a.mp4 is too large: AirDrop's archive holds files up to 8.5 GB"));
         assertEquals("Receiving stopped\nUnknown option --colour.", told(false, "error: unknown option --colour"));
         assertTrue(told(true, "error: TCP up, no TLS answer").startsWith("Sending failed\nNo Apple device answered."));
+        assertTrue(told(true, "error: tcp connect failed").startsWith("Sending failed\nNo Apple device answered."));
         assertTrue(told(false, "error: usbfwd did not bring the radio up in time").contains("The USB adapter isn't working."));
         // Anything else, whatever it is.
         for (String why : new String[]{"bad CPIO header: mode", "archive entry \"x\" wasn't in the /Ask", "malformed HTTP: chunk", "awdl0 closed", "upload refused with 500"}) {

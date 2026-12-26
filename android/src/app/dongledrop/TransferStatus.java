@@ -393,7 +393,7 @@ final class TransferStatus {
 
     /** Why something failed, from the engine's words for it, in words for people. */
     static String plain(String why) {
-        if (has(why, "no receiver found", "tcp answer", "tls answer", "tls failed", "/discover answer", "connection refused")) {
+        if (has(why, "no receiver found", "tcp answer", "tls answer", "tls failed", "/discover answer", "connection refused", "connect failed")) {
             return "No Apple device answered. Is its AirDrop set to Everyone, with its screen on?";
         }
         if (has(why, "acceptance timed out")) return "Nobody accepted it in time.";

@@ -33,6 +33,11 @@ use crate::proto::messages::{AskFile, Offer};
 use crate::proto::sender::{self, Action, Config, Outcome, Receiver, ResponseReader, Transfer};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a send tries again while the receiver refuses its first connection, and the pause
+/// between two tries. An iPhone that had answered /Discover 1.5 s before, and took a file 36 s
+/// before that, refused the connection for the next one at once; 15 s later it took it.
+const REFUSED_FOR: Duration = Duration::from_secs(10);
+const REFUSED_PAUSE: Duration = Duration::from_millis(500);
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// A write the receiver doesn't take in this long fails the transfer, so a
 /// receiver that stops reading can't hold the sender forever (SEC-10).
@@ -193,6 +198,30 @@ impl Sender {
         .map_err(|e| io::Error::new(e.kind(), format!("TCP up, TLS failed: {e}")))
     }
 
+    /// [Self::connect] for the start of a send, when the receiver knows nothing of it yet: tries
+    /// again for [REFUSED_FOR] while it refuses.
+    async fn connect_first(&self, addr: SocketAddrV6) -> io::Result<TlsStream<TcpStream>> {
+        let deadline = Instant::now() + REFUSED_FOR;
+        loop {
+            let e = match self.connect(addr).await {
+                Ok(tls) => return Ok(tls),
+                Err(e) => e,
+            };
+            // The in-process stack says ConnectionAborted for a refusal.
+            let refused = matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::ConnectionReset
+            );
+            if !refused || Instant::now() + REFUSED_PAUSE > deadline {
+                return Err(e);
+            }
+            tracing::info!("{addr} refused the connection ({e}): trying again");
+            sleep(REFUSED_PAUSE).await;
+        }
+    }
+
     /// `/Discover` on a connection of its own (DISCOVERING in §8.1).
     /// `None` if the receiver doesn't want to be listed (DISC-1).
     pub async fn discover(&self, addr: SocketAddrV6) -> io::Result<Option<Receiver>> {
@@ -278,7 +307,7 @@ impl Sender {
         let framing = body.as_ref().map(|_| (compressor, None));
         let mut transfer = Transfer::new(&self.config, &transfer_id, &offer, framing);
 
-        let mut tls = self.connect(addr).await?;
+        let mut tls = self.connect_first(addr).await?;
         let mut buf = vec![0; 16 << 10];
         let mut timer: Option<Instant> = None;
         let mut eof = false;

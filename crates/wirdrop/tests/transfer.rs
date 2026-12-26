@@ -75,7 +75,9 @@ struct Ends {
     target: Target,
     arrived: Arc<AtomicU64>,
     wire: tokio::task::AbortHandle,
-    _receiving: airdrop::Receiving,
+    receiving: airdrop::Receiving,
+    /// The receiver's end, to start it again.
+    b: Interface,
 }
 
 /// A receiver that saves to `scratch`/in, and a sender that has found it, over a [wire].
@@ -98,7 +100,7 @@ async fn ends(scratch: &Scratch, n: u8, per_ms: usize, lose_every: u64) -> Ends 
         Identity::anonymous(&scratch.0.join("a")).unwrap(),
         Identity::anonymous(&scratch.0.join("b")).unwrap(),
     );
-    let (receiving, events) = airdrop::receive(b, &id_b, &Profile::new("B", "0123456789ab"), scratch.0.join("in"))
+    let (receiving, events) = airdrop::receive(b.clone(), &id_b, &Profile::new("B", "0123456789ab"), scratch.0.join("in"))
         .await
         .unwrap();
     let mut discovery = Discovery::start(a, &id_a, &Profile::new("A", "486ac2a94ac6"), false).await.unwrap();
@@ -118,7 +120,8 @@ async fn ends(scratch: &Scratch, n: u8, per_ms: usize, lose_every: u64) -> Ends 
         target,
         arrived,
         wire,
-        _receiving: receiving,
+        receiving,
+        b,
     }
 }
 
@@ -207,6 +210,40 @@ async fn a_declined_file_leaves_nothing() {
     .unwrap();
     assert_eq!(timeout(LONG, send).await.unwrap().unwrap().unwrap(), Outcome::Declined);
     assert!(files(&scratch.0.join("in")).is_empty());
+}
+
+/// An iPhone that was found refused the send's connection a moment later, and took the next one:
+/// the send goes on trying for a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_receiver_that_refuses_at_first_still_gets_the_file() {
+    let scratch = Scratch::new("refused");
+    let ends = ends(&scratch, 5, PER_MS, 0).await;
+    let port = ends.target.addr.port();
+    drop((ends.receiving, ends.events));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let refused = ends.discovery.sender();
+    let source = scratch.0.join("photo.bin");
+    std::fs::write(&source, noise(300_000)).unwrap();
+    let target = ends.target.clone();
+    let send = tokio::spawn(async move { refused.send(&target, &Payload::Files(vec![source]), None).await });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!send.is_finished(), "gave up: {:?}", send.await);
+
+    let id = Identity::anonymous(&scratch.0.join("b")).unwrap();
+    let (receiving, mut events) = airdrop::receive(ends.b, &id, &Profile::new("B", "0123456789ab"), scratch.0.join("in"))
+        .await
+        .unwrap();
+    assert_eq!(receiving.addr().port(), port);
+    timeout(LONG, async {
+        loop {
+            if let ReceiverEvent::Request(request) = events.recv().await.unwrap() {
+                return request.accept();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(timeout(LONG, send).await.unwrap().unwrap().unwrap(), Outcome::Delivered);
 }
 
 /// More than 4 GB: sizes past 32 bits, and TCP's sequence numbers start over on the way, with
