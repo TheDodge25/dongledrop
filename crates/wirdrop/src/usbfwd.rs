@@ -33,7 +33,9 @@ pub struct UsbfwdOptions {
     pub data_vht: Option<String>,
     /// 순수 TCP ACK용 VHT 속도 ("2/5").
     pub ack_vht: Option<String>,
-    /// 송신 출력 지수 (0-63). 52가 가장 좋았고, 63은 링크가 끊깁니다.
+    /// One transmit power index (0-63) for every rate, for a T3U Nano only: 52 worked best, and at 63
+    /// the link broke. None: from the adapter's calibration, within the limits Linux keeps
+    /// everywhere. By that calibration, 52 is up to 12 dB above them.
     pub tx_power: Option<u8>,
     /// 수신 재정렬 구멍 시간 제한(ms) (usbfwd 기본값 80).
     pub reorder_ms: Option<u32>,
@@ -64,7 +66,7 @@ impl UsbfwdOptions {
             // 1 m 거리의 iPhone으로 잰 값: 수락 뒤 79.7 MB에 3.1~3.3초.
             data_vht: Some("2/7/1/1".into()),
             ack_vht: Some("2/5".into()),
-            tx_power: Some(52),
+            tx_power: None,
             reorder_ms: None,
             ack_quiet_us: None,
             ack_hold_us: None,

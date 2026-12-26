@@ -24,6 +24,8 @@
 //! --air-in-flight N (Android, Linux): frames on their way to the radio at most before our data
 //! waits (LinkConfig::air_in_flight; default 128, 0 = no limit).
 //! --no-follow-far (Android, Linux): don't follow the peer into the other 80 MHz.
+//! --tx-power N: this transmit power index (0-63) with a T3U Nano, instead of its calibrated ones
+//! (UsbfwdOptions::tx_power).
 //! --no-visit: don't look for devices on the other of channels 44 and 149 while waiting.
 //!
 //! 옵션: --name NAME (기본: 컴퓨터 이름), --usbfwd PATH, --wintun PATH, --state DIR, --apple-id
@@ -105,6 +107,7 @@ struct Args {
     rx_stbc: bool,
     beamformee: bool,
     data_vht: Option<String>,
+    tx_power: Option<u8>,
     /// The app sends the BLE wake advert itself (Android): don't try to, and knock as if we did.
     wake_external: bool,
     air_in_flight: Option<u64>,
@@ -149,6 +152,7 @@ fn parse() -> io::Result<Args> {
         rx_stbc: false,
         beamformee: false,
         data_vht: None,
+        tx_power: None,
         wake_external: false,
         air_in_flight: None,
     };
@@ -181,6 +185,7 @@ fn parse() -> io::Result<Args> {
             "--rx-stbc" => a.rx_stbc = true,
             "--beamformee" => a.beamformee = true,
             "--data-vht" => a.data_vht = Some(value()?),
+            "--tx-power" => a.tx_power = Some(value()?.parse().ok().filter(|&n| n < 64).ok_or_else(|| bad("--tx-power N, 0 to 63"))?),
             "--wake-external" => a.wake_external = true,
             "--files-socket" => a.files_socket = Some(value()?),
             "--air-in-flight" => a.air_in_flight = Some(value()?.parse().map_err(|_| bad("--air-in-flight N"))?),
@@ -254,6 +259,7 @@ async fn run() -> io::Result<()> {
     // an iPad close by missed half our TLS and HTTP answers (9 of 18 sampled frames failed) while
     // it heard every ACK, and gave up on us; at VHT 1/2 it found us and took the file.
     // `--data-vht off` brings the legacy rate back.
+    config.usbfwd.tx_power = args.tx_power;
     config.usbfwd.data_vht = Some(args.data_vht.clone().unwrap_or_else(|| DATA_VHT.into()));
     let started = Instant::now();
     let mut link = tokio::task::spawn_blocking(move || Link::start(config))
