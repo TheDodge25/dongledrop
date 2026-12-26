@@ -2,6 +2,7 @@
 //! Acks. The values are those that measured fastest with a real iPhone.
 use std::io;
 
+use owly_awdl::tlv::HtCapabilities;
 use owly_awdl::{Channel, Config, MacAddr, Presence, RadioConstraints, TxRate};
 
 /// The body of the VHT Capabilities element we announce on 5 GHz: 80 MHz, short GI, two spatial
@@ -161,6 +162,7 @@ pub fn awdl_config(mac: [u8; 6], name: &str, channel: u8, tuning: &Tuning) -> io
         }
         c.vht_caps = Some(vht);
     }
+    c.ht = HtCapabilities::TWO_STREAMS; // as in VHT_CAPS
     c.accept_addba = tuning.accept_addba;
     c.addba_amsdu = tuning.accept_addba && tuning.addba_amsdu;
     c.addba_window = tuning.addba_window.clamp(1, 64);
@@ -245,6 +247,7 @@ mod tests {
         assert!(c.accept_addba && c.addba_amsdu && c.amsdu && !c.no_ack);
         assert_eq!(c.max_frame, 3895);
         assert_eq!(c.vht_caps.unwrap()[0], 0x31);
+        assert_eq!(c.ht.rx_mcs, 0xffff);
         assert_eq!(c.country, *b"KR");
         assert!(awdl_config([3, 0, 0, 0, 0, 1], "PC", 149, &Tuning::default()).is_err());
     }

@@ -139,6 +139,9 @@ pub struct Config {
     /// The VHT Capabilities element body to advertise (802.11 container TLV). Apple peers
     /// send one on 5 GHz; without it an iPhone won't exchange data with us there.
     pub vht_caps: Option<[u8; 12]>,
+    /// What the MIFs' HT Capabilities TLV announces. With one stream here, an iPad on channel 6
+    /// sent to us at MCS 7 at most.
+    pub ht: HtCapabilities,
     /// Country code in the Data Path State TLV. Legacy sent "X0".
     pub country: [u8; 2],
     /// Infrastructure channel announced in Data Path State (None: no infrastructure).
@@ -200,6 +203,7 @@ impl Config {
             neighbour_echo: true,
             max_peers: MAX_PEERS,
             vht_caps: None,
+            ht: HtCapabilities::ONE_STREAM,
             country: *b"X0",
             infra_channel: None,
             ext_flags: 0,
@@ -244,8 +248,6 @@ pub struct Stats {
 
 /// Announced in the Version TLV: macOS, as legacy announced.
 const DEVCLASS: u8 = tlv::devclass::MACOS;
-/// What the MIFs' HT Capabilities TLV announces.
-const HT: HtCapabilities = HtCapabilities::ONE_STREAM;
 /// PSFs every 110 TU (§3.2).
 const PSF_INTERVAL_TU: u16 = 110;
 /// Peers unheard for this long are dropped: 5 s, as legacy patch `owl-07`
@@ -1152,7 +1154,7 @@ impl Node {
             psf_interval_tu: PSF_INTERVAL_TU,
             sequence: &self.sequence,
             election: &self.election,
-            ht: Some(HT),
+            ht: Some(self.cfg.ht),
             vht: self.cfg.vht_caps,
             country: self.cfg.country,
             infra_channel: self.cfg.infra_channel,

@@ -185,11 +185,16 @@ pub struct HtCapabilities {
 }
 
 impl HtCapabilities {
-    /// One spatial stream, all its MCS: what a node here announces.
+    /// One spatial stream, all its MCS: what a node here announces, unless told otherwise.
     pub const ONE_STREAM: HtCapabilities = HtCapabilities {
         capabilities: 0x11ce,
         ampdu_params: 0x1b,
         rx_mcs: 0xff,
+    };
+    /// The same with two.
+    pub const TWO_STREAMS: HtCapabilities = HtCapabilities {
+        rx_mcs: 0xffff,
+        ..Self::ONE_STREAM
     };
 
     /// The mask may be longer than one byte; bits past MCS 31 are
