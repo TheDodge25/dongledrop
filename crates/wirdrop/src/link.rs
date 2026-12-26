@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use owly_airdrop::driver::net::Net;
 
 use crate::air::UdpAir;
-use crate::config::{DEFAULT_CHANNEL, Tuning, VISIT_SLOTS, awdl_config, roam_blocks, same_80mhz};
+use crate::config::{DEFAULT_CHANNEL, Tuning, VISIT_SLOT_6, VISIT_SLOTS, awdl_config, roam_blocks, same_80mhz};
 use crate::usbfwd::{Usbfwd, UsbfwdOptions};
 
 /// The link's IPv6 MTU.
@@ -101,12 +101,15 @@ impl Link {
             awdl.follow = same_80mhz(cfg.channel);
         }
         if cfg.tuning.roam && cfg.usbfwd.bandwidth_mhz == 80 {
-            awdl.roam = roam_blocks(cfg.channel);
+            awdl.roam = roam_blocks(cfg.channel, cfg.tuning.visit && cfg.tuning.channel_6);
             if cfg.tuning.follow_channels && cfg.tuning.follow_far {
                 awdl.far_hop_us = crate::config::FAR_HOP_US;
             }
             if cfg.tuning.visit {
                 awdl.visit = VISIT_SLOTS.to_vec();
+                if cfg.tuning.channel_6 {
+                    awdl.visit.push(VISIT_SLOT_6);
+                }
             }
         }
         let mut usb = cfg.usbfwd.clone();

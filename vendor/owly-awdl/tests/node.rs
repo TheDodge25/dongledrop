@@ -442,6 +442,69 @@ fn a_waiting_radio_visits_the_other_80_mhz() {
     assert_eq!(n.stats().roams, 0, "visiting isn't roaming");
 }
 
+/// [visiting] with channel 6 as one more place to look, and to go.
+fn visiting_6(channel: u8) -> Node {
+    let mut cfg = visiting(channel).config().clone();
+    cfg.roam.push(vec![Channel(6)]);
+    cfg.visit.push((8, Channel(6)));
+    Node::new(cfg, START)
+}
+
+/// Config::visit with channel 6 too: a slot on each, and multicast once on each of the three.
+#[test]
+fn a_waiting_radio_visits_channel_6_too() {
+    let mut n = visiting_6(44);
+    let t = meet(&mut n, &seq(BOTH_SEQ));
+    let mut at = t.plus(n.clock().next_slot_us(t) + 5_000);
+    let mut sent = Vec::new();
+    let mut tuned = on_air(&tick(&mut n, at), 44, &mut sent);
+    let mut ours = all_but(44, 2, 149);
+    ours[8] = 6;
+    assert_eq!(n.sequence().channels(), ours);
+
+    let query = Ipv6Packet {
+        dst: MacAddr([0x33, 0x33, 0, 0, 0, 0xfb]),
+        src: US,
+        data: tcp_syn().data,
+    };
+    tuned = on_air(&n.handle(Input::Outbound { now: at, packet: query }).collect::<Vec<_>>(), tuned, &mut sent);
+    let mut on = [0; SLOTS];
+    for _ in 0..SLOTS {
+        at = at.plus(n.clock().next_slot_us(at) + 5_000);
+        tuned = on_air(&tick(&mut n, at), tuned, &mut sent);
+        on[n.clock().slot(at)] = tuned;
+        // With copies left for another channel, it waits for that slot, instead of trying on and on.
+        let at = at.plus(10);
+        assert!(tick(&mut n, at).iter().any(|a| matches!(a, Action::ArmTimer(t) if t.since(at) >= 100)));
+    }
+    assert_eq!(on, ours);
+    sent.sort();
+    assert_eq!(sent, [6, 44, 149]);
+}
+
+/// Config::visit and Config::roam with channel 6: a peer that uses only that channel moves us there
+/// once it talks to us. One on a Wi-Fi network on channel 6 has a slot on 44 as well, and stays
+/// quicker to reach there, in a transfer too.
+#[test]
+fn a_waiting_radio_goes_to_channel_6_only_for_a_peer_with_nothing_else() {
+    let only_6 = seq([6, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let mut n = visiting_6(44);
+    let t = meet(&mut n, &only_6);
+    feed(&mut n, t.plus(100_000), &data_from_phone(&tcp_syn()));
+    tick(&mut n, t.plus(400_000));
+    assert_eq!(n.channel(), Channel(6));
+    let mut ours = all_but(6, 2, 149);
+    ours[10] = 44;
+    assert_eq!(n.sequence().channels(), ours);
+
+    let network_on_6 = seq([6, 0, 149, 0, 0, 0, 0, 0, 6, 0, 44, 0, 0, 0, 0, 0]);
+    let mut n = visiting_6(44);
+    let t = meet(&mut n, &network_on_6);
+    let t = bulk_from_phone(&mut n, t.plus(400_000), 64);
+    tick(&mut n, t.plus(300_000));
+    assert_eq!(n.channel(), Channel(44));
+}
+
 /// Config::visit with nobody heard: the slot moves on each time round, so that no schedule out
 /// there stays out of step with it.
 #[test]

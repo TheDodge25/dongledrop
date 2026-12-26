@@ -69,6 +69,11 @@ pub struct Tuning {
     /// With [Tuning::roam]: while no transfer runs, spends one slot in 16 on the other of 44 and
     /// 149 ([VISIT_SLOTS], owly_awdl::Config::visit), for devices that use only that one.
     pub visit: bool,
+    /// With [Tuning::visit]: spends another on channel 6 ([VISIT_SLOT_6]), and moves our own channel
+    /// there for a device that uses nothing else. It's the only channel AWDL has on 2.4 GHz, and
+    /// carries a sixth of what 80 MHz do. Off: no device logged so far was without 44, which says
+    /// little, as from 44 and 149 one that only uses 6 isn't heard.
+    pub channel_6: bool,
 }
 
 /// The AWDL channel to start on. Every Apple device logged so far spends slots on 44, when idle
@@ -78,6 +83,9 @@ pub const DEFAULT_CHANNEL: u8 = 44;
 /// The slots where Apple devices that use both 44 and 149 are on each, whatever Wi-Fi network they
 /// are on, so the ones to visit the other in ([Tuning::visit]).
 pub const VISIT_SLOTS: [(usize, Channel); 2] = [(2, Channel(149)), (10, Channel(44))];
+
+/// The slot where Apple devices are on channel 6, whatever Wi-Fi network they are on.
+pub const VISIT_SLOT_6: (usize, Channel) = (8, Channel(6));
 
 /// How long unicast waits into a slot the radio hopped to from the other 80 MHz: AWDL's 3 TU
 /// guard at a slot's edge, for the peer's own channel change. The hop itself needs no wait:
@@ -111,6 +119,7 @@ impl Tuning {
             // 18.8 and 5.0 ms.
             follow_far: false,
             visit: true,
+            channel_6: false,
         }
     }
 }
@@ -171,12 +180,14 @@ pub fn awdl_config(mac: [u8; 6], name: &str, channel: u8, tuning: &Tuning) -> io
 /// UNII-1 and UNII-3, which need no radar detection (DFS), unlike everything between.
 pub const ROAM_BLOCKS: [[u8; 4]; 2] = [[36, 40, 44, 48], [149, 153, 157, 161]];
 
-/// [Tuning::roam] for a radio starting on `channel`: [ROAM_BLOCKS], if `channel` is in one.
-pub fn roam_blocks(channel: u8) -> Vec<Vec<Channel>> {
+/// [Tuning::roam] for a radio starting on `channel`: [ROAM_BLOCKS], if `channel` is in one, and
+/// channel 6 with [Tuning::channel_6].
+pub fn roam_blocks(channel: u8, channel_6: bool) -> Vec<Vec<Channel>> {
     if !ROAM_BLOCKS.iter().any(|b| b.contains(&channel)) {
         return Vec::new();
     }
-    ROAM_BLOCKS.iter().map(|b| b.map(Channel).to_vec()).collect()
+    let six = channel_6.then(|| vec![Channel(6)]);
+    ROAM_BLOCKS.iter().map(|b| b.map(Channel).to_vec()).chain(six).collect()
 }
 
 /// The other primary channels of the 80 MHz that a 5 GHz `channel` is in (for 149: 153, 157 and
@@ -209,14 +220,23 @@ mod tests {
 
     #[test]
     fn roaming_stays_off_dfs_channels() {
-        let blocks = roam_blocks(149);
+        let blocks = roam_blocks(149, false);
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0], [36, 40, 44, 48].map(Channel));
-        assert_eq!(roam_blocks(44), blocks);
+        assert_eq!(roam_blocks(44, false), blocks);
         // Starting on a DFS or 2.4 GHz channel: no roaming at all.
-        assert!(roam_blocks(52).is_empty());
-        assert!(roam_blocks(6).is_empty());
+        assert!(roam_blocks(52, true).is_empty());
+        assert!(roam_blocks(6, true).is_empty());
         assert!(Tuning::usb_adapter().roam);
+    }
+
+    #[test]
+    fn channel_6_is_one_more_place_to_go() {
+        assert!(!Tuning::usb_adapter().channel_6);
+        let blocks = roam_blocks(44, true);
+        assert_eq!(blocks[..2], roam_blocks(44, false));
+        assert_eq!(blocks[2..], [vec![VISIT_SLOT_6.1]]);
+        assert!(VISIT_SLOTS.iter().all(|(slot, _)| *slot != VISIT_SLOT_6.0));
     }
 
     #[test]

@@ -581,14 +581,14 @@ impl Rtl8822b {
         self.set_channel_rfe(ch, paths, paths)
     }
 
-    /// The transmit power index (TXAGC, 0-63): this one for every rate, or the adapter's own
+    /// The transmit power index (TXAGC, 0-63) on `c`: this one for every rate, or the adapter's own
     /// ([power::calibrated]).
-    pub fn set_tx_power(&self, index: Option<u8>) -> io::Result<()> {
+    pub fn set_tx_power(&self, index: Option<u8>, c: Channel) -> io::Result<()> {
         for path in 0..self.rf_paths {
             let base = [0x1d00u32, 0x1d80][path];
             let indexes = match index {
                 Some(i) => [i & 0x3f; power::RATES],
-                None => power::calibrated(&self.efuse, path)?,
+                None => power::calibrated(&self.efuse, path, c.primary)?,
             };
             // Four rates to a register.
             for (rate, four) in (0u32..).step_by(4).zip(indexes.chunks_exact(4)) {

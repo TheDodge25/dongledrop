@@ -195,6 +195,8 @@ public class Flow {
     }
 
     private static final String READY = "echo 'ready: receiving as Pixel 8 Pro on [fe80::1]:8771 into /x'\n";
+    /** The same, taking a moment to start. */
+    private static final String READY_SLOWLY = "sleep 0.5\n" + READY;
 
     @Test
     public void theSwitchTurnsReceivingOnAndOff() throws Exception {
@@ -207,7 +209,7 @@ public class Flow {
         plug(true);
         t.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED));
         until("plugged in", () -> says(t).equals("1 Receiving off"));
-        engine(READY + UNTIL_STOPPED_SLOWLY);
+        engine(READY_SLOWLY + UNTIL_STOPPED_SLOWLY);
         assertTrue(tap(t).isFinishing());
         assertTrue(e.receiving());
         assertEquals("Receiving is turning on.", ShadowToast.getTextOfLatestToast());
@@ -352,7 +354,7 @@ public class Flow {
         assertNull(e.now);
 
         plug(true);
-        engine(READY + request(1, "0.01", "", "a.txt") + "while [ ! -e \"$answers/accept-1\" ]; do sleep 0.05; done\necho 'accepted 1'\n"
+        engine(READY_SLOWLY + request(1, "0.01", "", "a.txt") + "while [ ! -e \"$answers/accept-1\" ]; do sleep 0.05; done\necho 'accepted 1'\n"
                 + "echo 'receiving 1: 40% (0.01 MB) at 0.1 s'\n" + UNTIL_STOPPED);
         t.onClick();
         assertEquals("2 Starting", says(t));
@@ -365,7 +367,7 @@ public class Flow {
         e.stop();
         until("off", () -> says(t).equals("1 Receiving off"));
 
-        engine(READY + UNTIL_STOPPED_SLOWLY);
+        engine(READY_SLOWLY + UNTIL_STOPPED_SLOWLY);
         t.onClick();
         until("ready", () -> says(t).equals("2 Ready to receive"));
         t.onClick();
@@ -385,6 +387,25 @@ public class Flow {
         t.onStartListening();
         assertNotNull(t.getQsTile().getActivityLaunchForClick());
         appStayedClosed();
+    }
+
+    /** Off unless chosen, and for the engine to know the next time it starts. */
+    @Test
+    public void channel6IsAChoice() throws Exception {
+        plug(true);
+        open();
+        engine(READY + UNTIL_STOPPED);
+        for (boolean on : new boolean[]{false, true, false}) {
+            Switch six = Robolectric.buildActivity(SettingsActivity.class).setup().get().findViewById(R.id.channel_6);
+            if (six.isChecked() != on) six.performClick();
+            e.log.clear();
+            e.receive();
+            until("ready", () -> in(TransferStatus.Phase.READY));
+            assertEquals(on, e.log.stream().anyMatch(l -> l.startsWith("$ ") && l.contains(" --channel-6")));
+            e.stop();
+            until("stopped", () -> e.now == null);
+        }
+        assertFalse(Engine.channel6(a));
     }
 
     /** A long press on the tile: Android looks for who answers this, and it is the app's screen. */

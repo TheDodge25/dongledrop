@@ -13,6 +13,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.XmlResourceParser;
 import android.database.Cursor;
@@ -781,6 +782,20 @@ final class Engine {
         return false;
     }
 
+    /** What people chose in Settings. */
+    static SharedPreferences settings(Context c) {
+        return c.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    }
+
+    /** Whether to look for devices on channel 6 too, from the next time the engine starts. */
+    static boolean channel6(Context c) {
+        return settings(c).getBoolean("channel_6", false);
+    }
+
+    static void setChannel6(Context c, boolean on) {
+        settings(c).edit().putBoolean("channel_6", on).apply();
+    }
+
     private List<String> command(Run r, String socket) {
         String lib = c.getApplicationInfo().nativeLibraryDir;
         List<String> cmd = new ArrayList<>();
@@ -806,6 +821,7 @@ final class Engine {
                 "--save", savedTo().getAbsolutePath(),
                 "--name", Build.MODEL,
                 "--stop-file", stopFile().getAbsolutePath()));
+        if (channel6(c)) cmd.add("--channel-6");
         cmd.addAll(split(r.options));
         return cmd;
     }

@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.service.quicksettings.Tile;
@@ -153,17 +152,13 @@ public class ReceiveTile extends TileService implements Engine.Watcher {
         }
     }
 
-    private static SharedPreferences settings(Context c) {
-        return c.getSharedPreferences("settings", MODE_PRIVATE);
-    }
-
     /** Whether a tap closes Quick Settings, which is what lets it take effect at once. */
     static boolean closes(Context c) {
-        return settings(c).getBoolean("tile_closes", true);
+        return Engine.settings(c).getBoolean("tile_closes", true);
     }
 
     static void setCloses(Context c, boolean closes) {
-        settings(c).edit().putBoolean("tile_closes", closes).apply();
+        Engine.settings(c).edit().putBoolean("tile_closes", closes).apply();
         refresh(c, Engine.get(c));
     }
 

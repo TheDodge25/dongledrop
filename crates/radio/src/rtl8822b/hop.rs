@@ -8,9 +8,9 @@
 //! between the two channels ([plan]), with no reads ([Rtl8822b::apply_hop]).
 //!
 //! Known limits: the replayed values are the ones set_channel wrote at record time, so a register
-//! that something else changes later (the initial gain that dynamic gain control adjusts, which
-//! set_channel nudges) goes back to its recorded value on each hop. No calibration (IQK) runs on
-//! a hop.
+//! that something else changes later goes back to its recorded value on each hop. [plan_lean] leaves
+//! out the one we change, the initial gain (dynamic gain control adjusts it, set_channel only nudges
+//! it). No calibration (IQK) runs on a hop.
 
 use std::collections::HashMap;
 use std::io;
@@ -87,7 +87,8 @@ pub fn plan(from: &ChannelWrites, to: &ChannelWrites) -> Vec<Write> {
 
 /// Like [plan], but only the end state: each register whose final value differs, written once with
 /// that value, in the order `to` last wrote them. Toggles whose end value doesn't change (the gain
-/// nudge, RF_XTALX2, REG_CCK_CHECK) are dropped. Registers whose bytes overlap are written together
+/// nudge, RF_XTALX2, REG_CCK_CHECK) are dropped, and so is the gain itself, which stays as it is
+/// now: the two channels may have been recorded with different ones. Registers whose bytes overlap are written together
 /// when any of them changes.
 pub fn plan_lean(from: &ChannelWrites, to: &ChannelWrites) -> Vec<Write> {
     plan_keeping(from, to, &[])
@@ -155,16 +156,17 @@ pub fn plan_keeping(from: &ChannelWrites, to: &ChannelWrites, keep: &[Keep]) -> 
     to.writes
         .iter()
         .enumerate()
-        .filter(|&(i, w)| kept(key(w)) || (changed[&key(w)] && last[&key(w)] == i))
+        .filter(|&(i, w)| kept(key(w)) || (changed[&key(w)] && last[&key(w)] == i && !Keep::Igi.matches(key(w))))
         .map(|(_, w)| *w)
         .collect()
 }
 
 impl Rtl8822b {
-    /// Switches to `c` with [Rtl8822b::set_channel] and returns the register writes it made.
-    pub fn record_channel(&self, c: Channel) -> io::Result<ChannelWrites> {
+    /// Switches to `c` with [Rtl8822b::set_channel] and [Rtl8822b::set_tx_power], and returns the
+    /// register writes they made. The transmit power differs only between 2.4 and 5 GHz.
+    pub fn record_channel(&self, c: Channel, tx_power: Option<u8>) -> io::Result<ChannelWrites> {
         self.regs.usb.trace_start();
-        let r = self.set_channel(c);
+        let r = self.set_channel(c).and_then(|()| self.set_tx_power(tx_power, c));
         let writes = self.regs.usb.trace_take();
         r?;
         Ok(ChannelWrites { chan: c, writes })
@@ -250,6 +252,24 @@ mod tests {
         let a = cw(vec![(0x808, 0x1111_1111, 4), (0x80a, 0x22, 1)]);
         let b = cw(vec![(0x808, 0x3333_3333, 4), (0x80a, 0x22, 1)]);
         assert_eq!(plan_lean(&a, &b), b.writes);
+    }
+
+    #[test]
+    fn lean_plan_leaves_the_gain_alone() {
+        // Recorded with another gain than the channel before, and with another transmit power.
+        let a = cw(vec![
+            (0xc50, 0x20, 4),
+            (0xc50, 0x22, 4),
+            (0x1d04, 0x2626_2626, 4),
+            (0x1d0c, 0x1c1c_1c1c, 4),
+        ]);
+        let b = cw(vec![
+            (0xc50, 0x26, 4),
+            (0xc50, 0x28, 4),
+            (0x1d04, 0x2323_2323, 4),
+            (0x1d0c, 0x1c1c_1c1c, 4),
+        ]);
+        assert_eq!(plan_lean(&a, &b), vec![(0x1d04, 0x2323_2323, 4)]);
     }
 
     #[test]

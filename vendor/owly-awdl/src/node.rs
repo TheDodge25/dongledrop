@@ -174,8 +174,9 @@ pub struct Config {
     /// a slot: slots, each with a channel, to spend there if it's in another 80 MHz than our own,
     /// while no transfer runs. Not every Apple device uses both 44 and 149: an iPhone was seen with
     /// 44 only, `[44, 44, 44, 0, 0, 0, 0, 0, 6, 44, 44, 0, 0, 0, 0, 0]`, which a radio staying on
-    /// 149 never hears, and others have 149 in the same slots. Multicast goes out on both channels,
-    /// and a peer that sends to us with no slot in our 80 MHz moves our own channel to its.
+    /// 149 never hears, and others have 149 in the same slots. Channel 6 works too, as a
+    /// block of its own in [Config::roam]. Multicast goes out on each of the channels, and a peer
+    /// that sends to us with no slot in our 80 MHz moves our own channel to its.
     /// Empty: always on our own channel.
     pub visit: Vec<(usize, Channel)>,
 }
@@ -338,13 +339,14 @@ fn is_tcp(p: &Ipv6Packet) -> bool {
 
 /// [Config::roam]: where to move our own channel `home` to, given the sequence of the peer that
 /// sends to us: the primary channel of `blocks` where it spends the most slots, if that is more
-/// than it spends on ours. None: stay.
+/// than it spends on ours. None: stay. A slot on 2.4 GHz counts for a sixth of one on 5 GHz, by what
+/// it carries: at most 144 Mbit/s in 20 MHz, against 867 in 80 MHz (two streams).
 ///
 /// The primary channel, not only its 80 MHz: unicast waits for a slot where both are on the same
 /// channel ([Node::same_channel]), so on 48 while an iPad spends its 36-48 slots on 44 we could
 /// send it nothing at all (an AirDrop accept never came).
 fn roam_target(blocks: &[Vec<Channel>], home: Channel, theirs: &Sequence) -> Option<Channel> {
-    let slots_on = |c: Channel| (0..SLOTS).filter(|&i| theirs.channel(i) == c.0).count();
+    let slots_on = |c: Channel| theirs.count(c.0) * if c.0 <= 14 { 1 } else { 6 };
     // The first of the most used, so ties go to the lower channel.
     let to = blocks.iter().flatten().copied().rev().max_by_key(|&c| slots_on(c))?;
     (slots_on(to) > slots_on(home)).then_some(to)
@@ -383,8 +385,8 @@ pub struct Node {
     peers: BTreeMap<MacAddr, Peer>,
     unicast: VecDeque<Queued>,
     multicast: VecDeque<Queued>,
-    /// A copy of each for the slots [Config::visit] spends in the other 80 MHz.
-    multicast_away: VecDeque<Queued>,
+    /// A copy of each for every other 80 MHz that [Config::visit] spends slots in, with the channel.
+    multicast_away: VecDeque<(Channel, Queued)>,
     /// A transfer runs with a peer that has slots in our own 80 MHz: no [Config::visit].
     busy: bool,
     held: VecDeque<Queued>,
@@ -844,10 +846,18 @@ impl Node {
         }
         let queue = if packet.dst.is_multicast() {
             if self.visits() {
-                if self.multicast_away.len() == MULTICAST_QUEUE {
-                    self.multicast_away.pop_front();
+                for i in 0..self.cfg.visit.len() {
+                    let c = self.cfg.visit[i].1;
+                    if !self.apart(c) {
+                        continue;
+                    }
+                    if self.multicast_away.iter().filter(|(a, _)| *a == c).count() == MULTICAST_QUEUE
+                        && let Some(oldest) = self.multicast_away.iter().position(|(a, _)| *a == c)
+                    {
+                        self.multicast_away.remove(oldest);
+                    }
+                    self.multicast_away.push_back((c, Queued { packet: packet.clone(), at: now }));
                 }
-                self.multicast_away.push_back(Queued { packet: packet.clone(), at: now });
             }
             if self.multicast.len() == MULTICAST_QUEUE {
                 self.multicast.pop_front();
@@ -962,7 +972,7 @@ impl Node {
         let before = self.unicast.len() + self.multicast.len();
         self.unicast.retain(|q| !expired(q, PACKET_EXPIRY_US));
         self.multicast.retain(|q| !expired(q, PACKET_EXPIRY_US));
-        self.multicast_away.retain(|q| !expired(q, PACKET_EXPIRY_US));
+        self.multicast_away.retain(|(_, q)| !expired(q, PACKET_EXPIRY_US));
         self.stats.dropped_expired += (before - self.unicast.len() - self.multicast.len()) as u64;
         self.held.retain(|q| !expired(q, SYN_HOLD_US));
         let ranking = self.cfg.radio.presence.ranking();
@@ -1270,11 +1280,17 @@ impl Node {
         self.clock.next_slot_us(now) + guard
     }
 
-    /// The same for the copies that go in the slots we visit the other 80 MHz in (`away`), and
-    /// for the packets themselves, which go in the others.
+    /// The same for the copies that go in the slots we visit another 80 MHz in (`away`), and for
+    /// the packets themselves, which go in the others.
     fn multicast_wait_on(&self, now: Time, away: bool) -> u64 {
-        let visiting = self.visits() && self.apart(Channel(self.own_channel(self.clock.slot(now))));
-        if visiting == away {
+        let here = Channel(self.own_channel(self.clock.slot(now)));
+        let visiting = self.visits() && self.apart(here);
+        let open = if away {
+            visiting && self.multicast_away.iter().any(|(c, _)| *c == here)
+        } else {
+            !visiting
+        };
+        if open {
             self.multicast_wait(now)
         } else {
             self.clock.next_slot_us(now) + UNICAST_GUARD_US
@@ -1282,13 +1298,19 @@ impl Node {
     }
 
     fn send_multicast(&mut self, now: Time, sent: &mut usize, out: &mut Vec<Action>) {
+        let here = Channel(self.own_channel(self.clock.slot(now)));
         for away in [false, true] {
             if self.multicast_wait_on(now, away) > 0 {
                 continue;
             }
             while *sent < BURST {
-                let queue = if away { &mut self.multicast_away } else { &mut self.multicast };
-                let Some(q) = queue.pop_front() else { break };
+                let q = if away {
+                    let next = self.multicast_away.iter().position(|(c, _)| *c == here);
+                    next.and_then(|i| self.multicast_away.remove(i)).map(|(_, q)| q)
+                } else {
+                    self.multicast.pop_front()
+                };
+                let Some(q) = q else { break };
                 self.send_one_multicast(now, q, out);
                 *sent += 1;
             }

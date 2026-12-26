@@ -25,6 +25,7 @@
 //! --tx-power N: this transmit power index (0-63) with a T3U Nano, instead of its calibrated ones
 //! (UsbfwdOptions::tx_power).
 //! --no-visit: don't look for devices on the other of channels 44 and 149 while waiting.
+//! --channel-6: look for them on channel 6 too (Tuning::channel_6). --channel 6 stays there.
 //!
 //! Other options: --name NAME (default "Android"), --usbfwd PATH (default: beside this program),
 //! --state DIR, --apple-id DIR, --channel N, --no-tx-ampdu (no Block Ack session or A-MPDU towards the
@@ -100,6 +101,8 @@ struct Args {
     follow_far: bool,
     /// Look on the other of 44 and 149 too while no transfer runs (Tuning::visit).
     visit: bool,
+    /// Look on channel 6 too then (Tuning::channel_6).
+    channel_6: bool,
     rx_stbc: bool,
     beamformee: bool,
     data_vht: Option<String>,
@@ -135,6 +138,7 @@ fn parse() -> io::Result<Args> {
         roam: true,
         follow_far: false,
         visit: true,
+        channel_6: false,
         rx_stbc: false,
         beamformee: false,
         data_vht: None,
@@ -162,6 +166,7 @@ fn parse() -> io::Result<Args> {
             "--no-roam" => a.roam = false,
             "--follow-far" => a.follow_far = true,
             "--no-visit" => a.visit = false,
+            "--channel-6" => a.channel_6 = true,
             "--tx-ampdu" => a.tx_ampdu = true,
             "--no-tx-ampdu" => a.tx_ampdu = false,
             "--rx-stbc" => a.rx_stbc = true,
@@ -229,6 +234,7 @@ async fn run() -> io::Result<()> {
     config.tuning.roam = args.roam;
     config.tuning.follow_far = args.follow_far;
     config.tuning.visit = args.visit;
+    config.tuning.channel_6 = args.channel_6;
     config.tuning.rx_stbc = args.rx_stbc;
     config.tuning.beamformee = args.beamformee;
     // Unicast data at a VHT rate across the whole 80 MHz, as the pure TCP ACKs already go. Left

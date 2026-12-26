@@ -159,6 +159,16 @@ impl TxRate {
         TxRate { rate, ..TxRate::OFDM6 }
     }
 
+    /// HT at 20 MHz, for 2.4 GHz. Its fastest is MCS 7 of each stream.
+    pub fn ht(nss: u8, mcs: u8, sgi: bool, ldpc: bool) -> TxRate {
+        TxRate {
+            rate: HT_BASE + 8 * (nss.clamp(1, 2) - 1) + mcs.min(7),
+            bw: 0,
+            sgi,
+            ldpc,
+        }
+    }
+
     pub fn vht(nss: u8, mcs: u8, bw: u8, sgi: bool, ldpc: bool) -> TxRate {
         TxRate {
             rate: VHT_BASE + 10 * (nss.clamp(1, 2) - 1) + mcs.min(9),
@@ -338,21 +348,21 @@ impl Radio {
             chip.efuse.thermal_meter,
             mac_str(&chip.efuse.mac)
         );
-        match power::calibrated(&chip.efuse, 0) {
-            Ok(p) => tracing::info!(
-                "calibrated tx power index, path A: 6 Mbit/s {}, VHT 1SS MCS5 {}, 2SS MCS5 {}",
-                p[4],
-                p[49],
-                p[59]
-            ),
-            Err(e) if cfg.tx_power.is_none() => return Err(e),
-            Err(e) => tracing::info!("{e}"),
+        for channel in [44, 6] {
+            match power::calibrated(&chip.efuse, 0, channel) {
+                Ok(p) if channel == 6 => tracing::info!("the same on channel 6: 6 Mbit/s {}, HT MCS5 {}, MCS13 {}", p[4], p[17], p[25]),
+                Ok(p) => tracing::info!(
+                    "calibrated tx power index, path A: 6 Mbit/s {}, VHT 1SS MCS5 {}, 2SS MCS5 {}",
+                    p[4],
+                    p[49],
+                    p[59]
+                ),
+                Err(e) if cfg.tx_power.is_none() && (channel == 6) == (cfg.channel <= 14) => return Err(e),
+                Err(e) => tracing::info!("channel {channel}: {e}"),
+            }
         }
         if !matches!(chip.efuse.rfe_option, 2 | 3 | 5) {
             return Err(err(format!("RFE type {} is not supported", chip.efuse.rfe_option)));
-        }
-        if cfg.tx_power.is_none() && cfg.channel < 36 {
-            return Err(err("2.4 GHz is not supported with this adapter"));
         }
         chip.download_firmware(FIRMWARE)?;
         tracing::info!("firmware up at {} ms", t.elapsed().as_millis());
@@ -435,7 +445,7 @@ impl Radio {
         r.w16(REG_RETRY_LIMIT, ((cfg.retry_limit as u16 & 0x3f) << 8) | (cfg.retry_limit as u16 & 0x3f))?;
         let ch = Channel::new(cfg.channel, cfg.bw_mhz);
         c.set_channel(ch)?;
-        c.set_tx_power(cfg.tx_power)?;
+        c.set_tx_power(cfg.tx_power, ch)?;
         c.iqk()?;
         if let Some(igi) = cfg.igi {
             c.set_igi(igi)?;
@@ -550,10 +560,9 @@ impl Radio {
             // Recorded on whichever primary channel took it there, and the one we left may have
             // moved since ([Radio::set_primary]): neither is in the plan.
             c.set_primary(to)?;
-            // No set_tx_power: the power registers (TXAGC, 0x1d00 and 0x1d80) aren't among
-            // set_channel's writes, so they keep the index set at the first switch, and rewriting
-            // them is 42 USB writes. With them, hops in the app took 8.7 to 13.6 ms at first and
-            // 18.8 ms on average under load, against 5.1 ms for hopbench's lean hop.
+            // The plan has the transmit power only between 2.4 and 5 GHz. All of it is 42 USB
+            // writes: with them, hops between two 80 MHz took 8.7 to 13.6 ms at first and 18.8 ms on
+            // average under load, against 5.1 ms for hopbench's lean hop.
             if let Some(igi) = self.cfg.igi {
                 c.set_igi(igi)?;
             }
@@ -561,12 +570,11 @@ impl Radio {
         }
         // Recorded for the hops back. The 80 MHz it started on is recorded the first time it
         // switches back there (the switch at start isn't).
-        let rec = c.record_channel(to)?;
+        let rec = c.record_channel(to, self.cfg.tx_power)?;
         hops.insert(to.center, rec);
         drop(hops);
         // From here on the radio is on the new channel, whatever IQK says.
         self.home.store(channel, Ordering::Relaxed);
-        c.set_tx_power(self.cfg.tx_power)?;
         let fail = c.iqk()?;
         if fail != 0 {
             tracing::warn!("IQK on channel {channel}: fail mask 0x{fail:02x}");

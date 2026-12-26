@@ -134,8 +134,8 @@ fn parse_args() -> io::Result<Args> {
             _ => return Err(bad(format!("unknown option {k}"))),
         }
     }
-    if a.channels.len() < 2 || a.channels.iter().any(|&c| c <= 14) {
-        return Err(bad("give two or more 5 GHz channels".into()));
+    if a.channels.len() < 2 || a.channels.iter().any(|&c| c <= 14 && c != 6) {
+        return Err(bad("give two or more 5 GHz channels, or 6".into()));
     }
     Ok(a)
 }
@@ -289,7 +289,7 @@ fn run() -> io::Result<()> {
 
         let result = (|| -> io::Result<()> {
             // Records, one per channel; this also leaves the radio on the last channel.
-            let recs: Vec<ChannelWrites> = chans.iter().map(|&c| chip.record_channel(c)).collect::<io::Result<_>>()?;
+            let recs: Vec<ChannelWrites> = chans.iter().map(|&c| chip.record_channel(c, None)).collect::<io::Result<_>>()?;
             for r in &recs {
                 println!(
                     "channel {} (centre {}): set_channel makes {} register writes, RF 0x18 = {:05x}",

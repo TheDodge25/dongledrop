@@ -27,6 +27,7 @@
 //!                                   channel change with IQK, about 90 ms)
 //!     USBFWD_TX_POWER               one TXAGC index for every rate
 //!     USBFWD_DATA_VHT=nss/mcs[/sgi[/ldpc]]  unicast data at this VHT rate, across the whole channel
+//!                                   (on 2.4 GHz at the HT rate with as many streams)
 //!     USBFWD_FAR_VHT=...            the rate for a peer heard more weakly than USBFWD_FAR_RSSI (on
 //!                                   rtw88's scale of 0 to 100, default 50: -50 dBm); default 2/5
 //!                                   (still weaker peers get slower rates: see WEAKER)
@@ -119,6 +120,16 @@ impl Vht {
 
     fn name(self) -> String {
         format!("VHT {}/{}", self.nss, self.mcs)
+    }
+
+    /// How to send at it on a channel of this width (the code of [TxRate::bw]). VHT is for 5 GHz: on
+    /// 2.4 GHz it's HT with as many streams, at 20 MHz and up to MCS 7.
+    fn on(self, bw_code: u8, on_2g: bool) -> TxRate {
+        if on_2g {
+            TxRate::ht(self.nss, self.mcs, self.sgi, self.ldpc)
+        } else {
+            TxRate::vht(self.nss, self.mcs, bw_code, self.sgi, self.ldpc)
+        }
     }
 }
 
@@ -1998,11 +2009,7 @@ fn move_primary(radio: &Radio, relay: &Relay, ch: u8) {
             let from = relay.home.swap(ch, Relaxed);
             relay.primary.store(ch, Relaxed);
             s.home_moves.fetch_add(1, Relaxed);
-            log!(
-                "moved from channel {from}'s {} MHz to channel {ch}'s in {} ms",
-                radio.cfg.bw_mhz,
-                t.elapsed().as_millis()
-            );
+            log!("moved from channel {from} to channel {ch} in {} ms", t.elapsed().as_millis());
         }
         Ok(Tuned::Hopped) => {
             let us = t.elapsed().as_micros() as u64;
@@ -2011,7 +2018,7 @@ fn move_primary(radio: &Radio, relay: &Relay, ch: u8) {
             s.hop_us.fetch_add(us, Relaxed);
             s.hop_max_us.fetch_max(us, Relaxed);
             if s.hops.fetch_add(1, Relaxed) < 3 {
-                log!("hopped from channel {from}'s {} MHz to channel {ch}'s in {us} us", radio.cfg.bw_mhz);
+                log!("hopped from channel {from} to channel {ch} in {us} us");
             }
         }
         Ok(Tuned::Primary) => {
@@ -2178,7 +2185,7 @@ fn tx_loop(
                 let (nss, mcs) = he_data.unwrap_or((2, 7));
                 TxRate::he(nss, mcs, bw_code, true, true)
             }
-            Some(v) => TxRate::vht(v.nss, v.mcs, bw_code, v.sgi, v.ldpc),
+            Some(v) => v.on(bw_code, relay.home.load(Relaxed) <= 14),
             None => TxRate::legacy(rate),
         };
         if use_vht.is_some() {
@@ -2441,6 +2448,15 @@ mod tests {
                 assert_eq!(next.wrapping_sub(win) & 0xfff, WIN as u16);
             }
         }
+    }
+
+    #[test]
+    fn data_on_channel_6_goes_as_ht() {
+        let name = |v: Vht, on_2g| (rate_name(v.on(2, on_2g).rate), v.on(2, on_2g).bw);
+        assert_eq!(name(Vht::new(2, 5), false), ("VHT2SS_MCS5".into(), 2));
+        assert_eq!(name(Vht::new(2, 5), true), ("HT_MCS13".into(), 0));
+        assert_eq!(name(Vht::new(1, 2), true), ("HT_MCS2".into(), 0));
+        assert_eq!(name(Vht::new(2, 9), true), ("HT_MCS15".into(), 0));
     }
 
     #[test]
