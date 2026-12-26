@@ -305,7 +305,8 @@ impl<A: Air, N: Netif> Driver<A, N> {
                 Action::Transmit { at, frame } => self.transmit(at, frame),
                 Action::ArmTimer(t) => self.timer = t,
                 Action::PeerUp(p) => {
-                    tracing::info!("add peer {} ({})", p.mac, p.name);
+                    let ht = p.ht.map(|h| alloc::format!(", HT capabilities {:#06x}, MCS {:#x}", h.capabilities, h.rx_mcs));
+                    tracing::info!("add peer {} ({}){}", p.mac, p.name, ht.unwrap_or_default());
                     self.netif.peer_up(p.mac);
                     self.publish_peers();
                 }

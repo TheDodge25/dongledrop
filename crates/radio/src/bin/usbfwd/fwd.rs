@@ -28,8 +28,9 @@
 //!     USBFWD_TX_POWER               one TXAGC index for every rate
 //!     USBFWD_DATA_VHT=nss/mcs[/sgi[/ldpc]]  unicast data at this VHT rate, across the whole channel
 //!                                   (on 2.4 GHz at the HT rate with as many streams)
-//!     USBFWD_FAST_VHT=nss/mcs[...]  RTL8822B: a faster rate for data to a peer with a strong signal,
-//!                                   once a transfer to it runs well (see pace.rs; default off)
+//!     USBFWD_RATES=best|survey  RTL8822B: measure how well several rates work while a transfer runs,
+//!                               and send the peer's data at the best one, or go through all of them
+//!                               for the log (see rates.rs; default: USBFWD_DATA_VHT throughout)
 //!     USBFWD_FAR_VHT=...            the rate for a peer heard more weakly than USBFWD_FAR_RSSI (on
 //!                                   rtw88's scale of 0 to 100, default 50: -50 dBm); default 2/5
 //!                                   (still weaker peers get slower rates: see WEAKER)
@@ -77,7 +78,7 @@ use wirdrop_radio::radio::{AWDL_BSSID, C2h, RATE_CODES, Tuned, mac_str, rate_nam
 use wirdrop_radio::rtl8822b::{RXERR_MAC_DROP, RXERR_VHT_OK};
 use wirdrop_radio::{Config, Radio, RxFrame, TxFrame, TxRate, Usb, UsbId, rtl8922a};
 
-use crate::pace::{Change, Pace, Why};
+use crate::rates::{Change, Mode, Rates, WAYS, Way};
 use crate::sys::{self, pending, raise_thread, readable, sock_tune, wait};
 
 macro_rules! log {
@@ -136,6 +137,17 @@ impl Vht {
     }
 }
 
+impl From<Way> for Vht {
+    fn from(w: Way) -> Vht {
+        Vht {
+            nss: w.nss,
+            mcs: w.mcs,
+            sgi: w.sgi,
+            ldpc: w.ldpc,
+        }
+    }
+}
+
 /// A peer heard more weakly than far_rssi gets a slower rate, one step for each threshold it is
 /// below (rtw88's scale of 0 to 100, about dBm + 100). The hardware resends only at the rate it was
 /// given, so at a rate the link can't carry, frames are simply lost: a phone at -75 dBm never got
@@ -180,8 +192,6 @@ struct Stats {
     tx_fail: AtomicU64,
     tx_vht: AtomicU64,
     tx_agg: AtomicU64,
-    /// Those that went at the faster rate (USBFWD_FAST_VHT).
-    tx_fast: AtomicU64,
     ba_open: AtomicU64,
     ba_closed: AtomicU64,
     ro_held: AtomicU64,
@@ -360,8 +370,6 @@ impl Reorder {
 #[derive(Clone, Copy)]
 struct Asked {
     ampdu: bool,
-    /// The peer, if it went at the faster rate.
-    fast: Option<[u8; 6]>,
     at: Instant,
 }
 
@@ -384,9 +392,10 @@ struct Relay {
     far_vht: Vht,
     far_rssi: f32,
     rate_step: Mutex<HashMap<[u8; 6], usize>>,
-    /// The faster data rate, and for each peer whether its transfer runs well enough for it.
-    fast_vht: Option<Vht>,
-    pace: Mutex<HashMap<[u8; 6], Pace>>,
+    /// USBFWD_RATES, how well each rate does for each peer, and the changes logged in this second.
+    rates_mode: Option<Mode>,
+    rates: Mutex<HashMap<[u8; 6], Rates>>,
+    rates_logged: Mutex<(Instant, u32)>,
     ba: Mutex<BaTable>,
     reorder_ms: u64,
     ro: Mutex<HashMap<u64, Reorder>>,
@@ -605,40 +614,75 @@ impl Relay {
         rate
     }
 
-    /// The rate for a data frame: `v`, or slower for a weak peer ([Relay::rate_for]), or the faster
-    /// one (true) for a strong peer whose transfer runs well.
-    fn data_rate(&self, dst: &[u8], v: Vht) -> (Vht, bool) {
+    /// The rate for a data frame: `v`, or slower for a weak peer ([Relay::rate_for]). For the others,
+    /// the one that works best (USBFWD_RATES), if the frame is part of a Block Ack session: `sn` is
+    /// its number there.
+    fn data_rate(&self, dst: &[u8], v: Vht, sn: Option<u16>) -> Vht {
         let rate = self.rate_for(dst, v);
-        let (Some(fast), Ok(peer)) = (self.fast_vht, <[u8; 6]>::try_from(dst)) else {
-            return (rate, false);
+        let (Some(mode), Some(sn), Ok(peer)) = (self.rates_mode, sn, <[u8; 6]>::try_from(dst)) else {
+            return rate;
         };
-        let strong = self.peers.lock().unwrap().get(&peer).is_some_and(|(rssi, _)| *rssi >= self.far_rssi);
-        if !strong {
-            return (rate, false);
+        if rate.speed() < v.speed() {
+            return rate;
         }
         let now = Instant::now();
-        let mut pace = self.pace.lock().unwrap();
-        let Some(p) = pace.get_mut(&peer).filter(|p| p.is_fast(now)) else {
-            return (rate, false);
-        };
-        let change = p.sent_fast(now);
-        drop(pace);
-        self.log_pace(&peer, change);
-        if change.is_some() { (rate, false) } else { (fast, true) }
+        let mut rates = self.rates.lock().unwrap();
+        let r = rates.entry(peer).or_insert_with(|| Rates::new(mode));
+        let change = r.stuck(now);
+        let way = WAYS[r.next(sn, now)];
+        drop(rates);
+        self.log_change(&peer, change, "no Block Ack came");
+        way.into()
     }
 
-    fn log_pace(&self, peer: &[u8; 6], change: Option<Change>) {
-        let (Some(change), Some(fast)) = (change, self.fast_vht) else { return };
-        let peer = mac_str(peer);
-        match change {
-            Change::Faster => log!("the transfer to {peer} runs well: data at {}", fast.name()),
-            Change::Slower(why, hold) => {
-                let why = match why {
-                    Why::Missing(part) => format!("{part}% of the frames had to be sent again"),
-                    Why::Failed(n) => format!("{n} sampled frames never got through"),
-                    Why::Unanswered => "no Block Ack came".into(),
-                };
-                log!("data to {peer} no longer at {} for {} s: {why}", fast.name(), hold.as_secs());
+    fn log_change(&self, peer: &[u8; 6], change: Option<Change>, why: &str) {
+        const PER_SECOND: u32 = 5;
+        let Some(Change { from, to, missing }) = change else { return };
+        let mut logged = self.rates_logged.lock().unwrap();
+        if logged.0.elapsed() >= Duration::from_secs(1) {
+            *logged = (Instant::now(), 0);
+        }
+        logged.1 += 1;
+        if logged.1 > PER_SECOND {
+            return;
+        }
+        let part = |p: Option<u32>| p.map_or_else(|| "not measured".into(), |p| format!("{p}% missing"));
+        log!(
+            "data to {} at {} ({}) instead of {} ({}){}{why}",
+            mac_str(peer),
+            to.name(),
+            part(missing.1),
+            from.name(),
+            part(missing.0),
+            if why.is_empty() { "" } else { ": " }
+        );
+    }
+
+    /// How each rate did for each peer since the last call.
+    fn log_rates(&self) {
+        for (peer, r) in self.rates.lock().unwrap().iter_mut() {
+            let ways: Vec<String> = r
+                .take_totals()
+                .into_iter()
+                .map(|(w, t)| {
+                    format!(
+                        "{}: {} frames, {:.0}% missing, {:.0} per A-MPDU, {:.1} per ms",
+                        w.name(),
+                        t.tried,
+                        100.0 * f64::from(t.missing) / f64::from(t.tried),
+                        f64::from(t.tried) / f64::from(t.acks.max(1)),
+                        t.speed()
+                    )
+                })
+                .collect();
+            let (mixed, arrived) = r.take_mixed();
+            if !ways.is_empty() {
+                log!(
+                    "rates to {}, now {}: {} | {mixed} Block Acks for more than one rate ({arrived} with frames of each)",
+                    mac_str(peer),
+                    r.using().name(),
+                    ways.join("; ")
+                );
             }
         }
     }
@@ -694,6 +738,9 @@ impl Relay {
             p.amsdu = params & 1 != 0;
             p.window = (params >> 6) & 0x3ff;
             if p.up {
+                if let Some(r) = self.rates.lock().unwrap().get_mut(&f[10..16]) {
+                    r.new_session();
+                }
                 self.stats.ba_open.fetch_add(1, Relaxed);
                 // A new session's window starts at the number in our ADDBA request: forget the last
                 // session's (ba, then ba_view: the same order as stalled_windows).
@@ -953,10 +1000,10 @@ impl Relay {
             let now = Instant::now();
             self.heard.lock().unwrap().insert(ta, now);
             if let Some(n) = streams
-                && self.fast_vht.is_some()
-                && let Some(p) = self.pace.lock().unwrap().get_mut(&ta)
+                && self.rates_mode.is_some()
+                && let Some(r) = self.rates.lock().unwrap().get_mut(&ta)
             {
-                p.heard(n, now);
+                r.heard(n, now);
             }
             // Whether a peer that sends data is there: the gaps between frames while data flows.
             if self
@@ -1024,15 +1071,9 @@ impl Relay {
                 let mut ta = [0u8; 6];
                 ta.copy_from_slice(&f[10..16]);
                 let now = Instant::now();
-                if self.fast_vht.is_some() {
-                    let change = self
-                        .pace
-                        .lock()
-                        .unwrap()
-                        .entry(ta)
-                        .or_insert_with(|| Pace::new(now))
-                        .block_ack(bitmap, now);
-                    self.log_pace(&ta, change);
+                if self.rates_mode.is_some() {
+                    let change = self.rates.lock().unwrap().get_mut(&ta).and_then(|r| r.block_ack(ssn, bitmap, now));
+                    self.log_change(&ta, change, "");
                 }
                 // Locks ba before ba_view (the same order as stalled_windows).
                 let next = self.ba.lock().unwrap().0.iter().find(|p| p.used && p.mac == ta).map(|p| p.next_sn);
@@ -1382,9 +1423,8 @@ impl Relay {
         }
         if self.tx_ba {
             log!(
-                "tx A-MPDU-marked {} (at the faster rate {}) | Block Ack sessions opened {} closed {} | Block Acks in {} (gap in the bitmap {}, other TID {}) | Block Ack Requests out {} (far behind {})",
+                "tx A-MPDU-marked {} | Block Ack sessions opened {} closed {} | Block Acks in {} (gap in the bitmap {}, other TID {}) | Block Ack Requests out {} (far behind {})",
                 g(&s.tx_agg),
-                g(&s.tx_fast),
                 g(&s.ba_open),
                 g(&s.ba_closed),
                 g(&s.ba_rx),
@@ -1394,6 +1434,7 @@ impl Relay {
                 g(&s.bar_far)
             );
         }
+        self.log_rates();
         let mut ps = self.path.lock().unwrap();
         if ps.n > 0 {
             let n = ps.n as f64;
@@ -1474,13 +1515,9 @@ impl Relay {
             if self.reports_logged.fetch_add(1, Relaxed) < 4 {
                 log!("tx report {sn}: {} (raw {:02x?})", if ok { "acked" } else { "FAILED" }, raw);
             }
-            let Some(Asked { ampdu, fast, .. }) = self.reports.lock().unwrap().remove(&sn) else {
+            let Some(Asked { ampdu, .. }) = self.reports.lock().unwrap().remove(&sn) else {
                 return;
             };
-            if let Some(peer) = fast {
-                let change = self.pace.lock().unwrap().get_mut(&peer).and_then(|p| p.report(ok, Instant::now()));
-                self.log_pace(&peer, change);
-            }
             let s = &self.stats;
             match (ampdu, ok) {
                 (true, true) => &s.rpt_ampdu_ok,
@@ -1499,7 +1536,7 @@ impl Relay {
         self.heard.lock().unwrap().retain(|_, t| t.elapsed() < SILENT);
         self.data_peers.lock().unwrap().retain(|_, t| t.elapsed() < SILENT);
         self.ba_view.lock().unwrap().retain(|_, v| v.last.elapsed() < SILENT);
-        self.pace.lock().unwrap().retain(|_, p| p.is_live(Instant::now()));
+        self.rates.lock().unwrap().retain(|_, r| r.is_live(Instant::now()));
         self.ro.lock().unwrap().retain(|_, r| r.stored > 0 || r.last.elapsed() < SILENT);
     }
 
@@ -1756,8 +1793,13 @@ fn run() -> io::Result<()> {
     let vht = parse_vht("USBFWD_DATA_VHT");
     let ack_vht = parse_vht("USBFWD_ACK_VHT").or(vht);
     let far_vht = parse_vht("USBFWD_FAR_VHT").unwrap_or(Vht::new(2, 5));
-    // The RTL8912AU has its own: HE.
-    let fast_vht = parse_vht("USBFWD_FAST_VHT").filter(|f| !rtw89 && vht.is_some_and(|v| f.speed() > v.speed()));
+    let rates_mode = match std::env::var("USBFWD_RATES").as_deref() {
+        // The RTL8912AU has its own: HE.
+        _ if rtw89 || vht.is_none() => None,
+        Ok("best") => Some(Mode::Best),
+        Ok("survey") => Some(Mode::Survey),
+        _ => None,
+    };
     // The RTL8912AU sends data to peers with a strong signal at HE 2SS MCS11: a 1.26 GB video to an
     // iPhone went from 35.8 MB/s at VHT 2SS MCS7 to 50.2 MB/s (with no MPDU missing from a Block
     // Ack).
@@ -1837,8 +1879,9 @@ fn run() -> io::Result<()> {
         far_vht,
         far_rssi: env_num::<f32>("USBFWD_FAR_RSSI").unwrap_or(50.0),
         rate_step: Mutex::new(HashMap::new()),
-        fast_vht,
-        pace: Mutex::new(HashMap::new()),
+        rates_mode,
+        rates: Mutex::new(HashMap::new()),
+        rates_logged: Mutex::new((Instant::now(), 0)),
         ba: Mutex::new(BaTable::default()),
         reorder_ms,
         ro: Mutex::new(HashMap::new()),
@@ -1902,11 +1945,15 @@ fn run() -> io::Result<()> {
     voice_access(&radio);
     let fmt_vht = |v: Option<Vht>| v.map(Vht::name).unwrap_or_else(|| "off".into());
     log!(
-        "ch {channel}/{bw} MHz, mac {}, ack responder armed, retries {}, data {}, once it runs well {}, ack {}, far {}, reorder {reorder_ms} ms, ack pacing {ack_quiet_us}/{ack_hold_us} us, UDP 127.0.0.1:{port} <-> {peer}",
+        "ch {channel}/{bw} MHz, mac {}, ack responder armed, retries {}, data {}{}, ack {}, far {}, reorder {reorder_ms} ms, ack pacing {ack_quiet_us}/{ack_hold_us} us, UDP 127.0.0.1:{port} <-> {peer}",
         mac_str(&ours),
         radio.cfg.retry_limit,
         he_data.map_or_else(|| fmt_vht(vht), |(n, m)| format!("HE {n}/{m}")),
-        fmt_vht(fast_vht),
+        match rates_mode {
+            Some(Mode::Best) => " at first, then the best rate measured",
+            Some(Mode::Survey) => " at first, then all rates in turn",
+            None => "",
+        },
         fmt_vht(ack_vht),
         far_vht.name()
     );
@@ -2261,15 +2308,16 @@ fn tx_loop(
         } else {
             f.to_vec()
         };
-        let (use_vht, fast) = match v.filter(|_| unicast_data) {
-            Some(v) if pure => (Some(relay.rate_for(&f[4..10], v)), false),
-            Some(v) => {
-                let (rate, fast) = relay.data_rate(&f[4..10], v);
-                (Some(rate), fast)
+        let session = relay.prepare_tx(&mut d);
+        let use_vht = v.filter(|_| unicast_data).map(|v| {
+            if pure {
+                relay.rate_for(&f[4..10], v)
+            } else {
+                let sn = session.then(|| u16::from_le_bytes([d[22], d[23]]) >> 4);
+                relay.data_rate(&f[4..10], v, sn)
             }
-            None => (None, false),
-        };
-        let agg = relay.prepare_tx(&mut d) && use_vht.is_some();
+        });
+        let agg = session && use_vht.is_some();
         let r = match use_vht {
             // Data to a peer whose rate wasn't lowered (a strong signal) goes as HE.
             Some(rv) if !pure && v.is_some_and(|v| (v.nss, v.mcs) == (rv.nss, rv.mcs)) && he_data.is_some() => {
@@ -2285,9 +2333,6 @@ fn tx_loop(
         if agg {
             relay.stats.tx_agg.fetch_add(1, Relaxed);
         }
-        if fast {
-            relay.stats.tx_fast.fetch_add(1, Relaxed);
-        }
         // Asks the firmware whether every Nth unicast data frame was acknowledged.
         let mut report = None;
         if unicast_data && report_every > 0 {
@@ -2299,7 +2344,6 @@ fn tx_loop(
                     sn,
                     Asked {
                         ampdu: agg,
-                        fast: fast.then(|| f[4..10].try_into().unwrap()),
                         at: Instant::now(),
                     },
                 );

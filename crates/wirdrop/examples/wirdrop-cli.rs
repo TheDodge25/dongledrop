@@ -31,7 +31,8 @@
 //! --state DIR, --apple-id DIR, --channel N, --no-tx-ampdu (no Block Ack session or A-MPDU towards the
 //! peer), --rx-stbc (announce STBC reception), --beamformee (let the peer beamform towards us),
 //! --data-vht NSS/MCS|off (unicast data rate, default 1/5; off is 54 Mbit/s legacy),
-//! --fast-vht NSS/MCS (a faster rate once a transfer runs well, such as 2/5; default none),
+//! --rates best|survey|off (measure several rates while a transfer runs and use the best one, or go
+//! through all of them for the log; default best, or off with --data-vht),
 //! --stop-file PATH (stop once this file exists).
 use std::io;
 use std::path::{Path, PathBuf};
@@ -107,7 +108,7 @@ struct Args {
     rx_stbc: bool,
     beamformee: bool,
     data_vht: Option<String>,
-    fast_vht: Option<String>,
+    rates: Option<String>,
     tx_power: Option<u8>,
     /// The app sends the Bluetooth wake advert: knock on the AWDL peers it may have woken.
     wake_external: bool,
@@ -144,7 +145,7 @@ fn parse() -> io::Result<Args> {
         rx_stbc: false,
         beamformee: false,
         data_vht: None,
-        fast_vht: None,
+        rates: None,
         tx_power: None,
         wake_external: false,
         air_in_flight: None,
@@ -175,7 +176,7 @@ fn parse() -> io::Result<Args> {
             "--rx-stbc" => a.rx_stbc = true,
             "--beamformee" => a.beamformee = true,
             "--data-vht" => a.data_vht = Some(value()?),
-            "--fast-vht" => a.fast_vht = Some(value()?),
+            "--rates" => a.rates = Some(value()?),
             "--tx-power" => a.tx_power = Some(value()?.parse().ok().filter(|&n| n < 64).ok_or_else(|| bad("--tx-power N, 0 to 63"))?),
             "--wake-external" => a.wake_external = true,
             "--files-socket" => a.files_socket = Some(value()?),
@@ -248,7 +249,8 @@ async fn run() -> io::Result<()> {
     // `--data-vht off` brings the legacy rate back.
     config.usbfwd.tx_power = args.tx_power;
     config.usbfwd.data_vht = Some(args.data_vht.clone().unwrap_or_else(|| DATA_VHT.into()));
-    config.usbfwd.fast_vht = args.fast_vht.clone();
+    let rates = if args.data_vht.is_some() { "off" } else { "best" };
+    config.usbfwd.rates = Some(args.rates.clone().unwrap_or_else(|| rates.into()));
     let started = Instant::now();
     let mut link = tokio::task::spawn_blocking(move || Link::start(config))
         .await

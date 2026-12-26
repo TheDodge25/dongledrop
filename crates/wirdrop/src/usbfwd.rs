@@ -26,9 +26,10 @@ pub struct UsbfwdOptions {
     /// Unicast data rate: VHT streams/MCS[/short GI[/LDPC]] ("2/7/1/1"). For a peer heard more
     /// weakly than -50 dBm, usbfwd lowers it to 2/5. None: the rate owly asks for.
     pub data_vht: Option<String>,
-    /// A faster one for data to a peer heard at -50 dBm or better, once a transfer to it runs well (an
-    /// RTL8822B only). None: `data_vht` throughout.
-    pub fast_vht: Option<String>,
+    /// "best": measure how well several rates work while a transfer runs, and use the best one.
+    /// "survey": go through all of them, to see in the log how each does. (An RTL8822B only.)
+    /// None: `data_vht` throughout.
+    pub rates: Option<String>,
     /// VHT rate for pure TCP ACKs ("2/5").
     pub ack_vht: Option<String>,
     /// One transmit power index (0-63) for every rate, for a T3U Nano only: 52 worked best, and at 63
@@ -63,7 +64,7 @@ impl UsbfwdOptions {
             bandwidth_mhz: 80,
             // Measured with an iPhone 1 m away: 79.7 MB in 3.1 to 3.3 s after it accepted.
             data_vht: Some("2/7/1/1".into()),
-            fast_vht: None,
+            rates: None,
             ack_vht: Some("2/5".into()),
             tx_power: None,
             reorder_ms: None,
@@ -134,7 +135,7 @@ impl Usbfwd {
             }
         };
         set("USBFWD_DATA_VHT", opts.data_vht.clone());
-        set("USBFWD_FAST_VHT", opts.fast_vht.clone());
+        set("USBFWD_RATES", opts.rates.clone());
         set("USBFWD_ACK_VHT", opts.ack_vht.clone());
         set("USBFWD_TX_POWER", opts.tx_power.map(|p| p.to_string()));
         set("USBFWD_REORDER_MS", opts.reorder_ms.map(|v| v.to_string()));
