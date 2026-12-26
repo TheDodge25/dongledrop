@@ -73,7 +73,7 @@ opens the app.
 | What you see | What to try |
 |---|---|
 | "Plug in the USB Wi-Fi adapter to start", though it is plugged in | Unplug it and plug it back in, and tap OK if Android asks. Check that it is the model named above. |
-| The Apple device doesn't show up when you send | Set AirDrop to Everyone for 10 Minutes again, as the time may be over. Keep its screen on, and Bluetooth on at both ends. |
+| The Apple device doesn't show up when you send | Set AirDrop to Everyone for 10 Minutes again, as the time may be over. Keep its screen on, and Bluetooth on at both ends. Version 1.0.0 also misses some iPhones: the code here finds them, so [build it](#building) yourself. |
 | Your phone doesn't show up on the Apple device | Check that DongleDrop says "Ready to receive". |
 | A transfer is slow or stops | Bring the two devices closer together. |
 
@@ -126,7 +126,7 @@ received, and `ReceiveTile` is the switch in Quick Settings.
 
 You need Linux, with:
 
-- Rust 1.88 or later, and its `aarch64-linux-android` target
+- Rust 1.88 or later, and its Android target: `rustup target add aarch64-linux-android`
 - a JDK, version 17 or later, and `zip`
 - an Android NDK, r27 or later
 - the Android SDK's build-tools, and the `android.jar` of a platform
@@ -134,11 +134,12 @@ You need Linux, with:
 ```sh
 export ANDROID_NDK=/path/to/android-ndk
 export BUILD_TOOLS=/path/to/sdk/build-tools/37.0.0
-export ANDROID_JAR=/path/to/sdk/platforms/android-37/android.jar
+export ANDROID_JAR=/path/to/sdk/platforms/android-37.2/android.jar
 sh android/build.sh
 ```
 
-The app is then in `android/out/dongledrop.apk`.
+The app is then in `android/out/dongledrop.apk`. These versions are known to work: Rust 1.97.0,
+JDK 21, NDK r29, build-tools 37.0.0 and the platform `android-37.2`.
 
 The first build also makes a signing key, `android/out/dongledrop.keystore`. Android installs an
 update only if it is signed with the same key as the app it replaces, so an app you built can't update
