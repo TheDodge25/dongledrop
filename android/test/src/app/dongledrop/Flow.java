@@ -53,6 +53,8 @@ public class Flow {
             + "--stop-file) stop=$2;; --save) save=$2;; --pick-file) pick=$2;; --answers) answers=$2; mkdir -p \"$2\";; esac; shift; done\n";
     /** Runs until stopped, as the real one does. */
     private static final String UNTIL_STOPPED = "while [ ! -e \"$stop\" ]; do sleep 0.05; done\n";
+    /** The same, taking a moment to stop: for tests that look at the app meanwhile. */
+    private static final String UNTIL_STOPPED_SLOWLY = UNTIL_STOPPED + "sleep 0.5\n";
 
     private Engine e;
     private MainActivity a;
@@ -205,7 +207,7 @@ public class Flow {
         plug(true);
         t.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED));
         until("plugged in", () -> says(t).equals("1 Receiving off"));
-        engine(READY + UNTIL_STOPPED);
+        engine(READY + UNTIL_STOPPED_SLOWLY);
         assertTrue(tap(t).isFinishing());
         assertTrue(e.receiving());
         assertEquals("Receiving is turning on.", ShadowToast.getTextOfLatestToast());
@@ -363,7 +365,7 @@ public class Flow {
         e.stop();
         until("off", () -> says(t).equals("1 Receiving off"));
 
-        engine(READY + UNTIL_STOPPED);
+        engine(READY + UNTIL_STOPPED_SLOWLY);
         t.onClick();
         until("ready", () -> says(t).equals("2 Ready to receive"));
         t.onClick();
