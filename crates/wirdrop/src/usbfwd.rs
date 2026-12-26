@@ -5,17 +5,11 @@
 //! A-MPDU를 재정렬하고, 우리 TCP ACK의 간격을 조절하고, 프레임을 루프백 UDP로 넘깁니다
 //! ([crate::air] 참고). 올리기(펌웨어, 표, 보정)는 1초쯤 걸립니다.
 use std::io::{self, BufRead, BufReader, Read};
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// usbfwd는 무선이 올라와 채널에 있으면 이 줄을 남깁니다.
 const READY: &str = "usbfwd: ch ";
 
@@ -24,7 +18,7 @@ const READY: &str = "usbfwd: ch ";
 /// Windows의 국가 설정에 맞는 규제 한도를 따릅니다).
 #[derive(Debug, Clone)]
 pub struct UsbfwdOptions {
-    /// usbfwd.exe.
+    /// The usbfwd program.
     pub exe: PathBuf,
     /// 채널 폭(MHz): 20, 40, 80.
     pub bandwidth_mhz: u16,
@@ -88,27 +82,20 @@ static RUNNING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 
 /// Kills the usbfwd now running, if any, without waiting: for a process about to exit that
 /// can't stop it the usual way in time. Left behind, one stuck sending to the adapter outlived us
-/// by 9 s, holding the adapter and its port, and the next run failed to start. (Windows: our
-/// kill-on-close job ends it when we exit.)
+/// by 9 s, holding the adapter and its port, and the next run failed to start.
 pub fn kill_running() {
     let pid = RUNNING.swap(0, std::sync::atomic::Ordering::AcqRel);
-    #[cfg(unix)]
     if pid != 0 {
         // SAFETY: a signal to the child we started; at worst, one that has already exited and
         // been reaped (we clear the pid before waiting on it).
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 /// 돌고 있는 usbfwd. 버리면 멈춥니다.
 pub struct Usbfwd {
     child: Child,
     stop_file: PathBuf,
-    /// 마지막에 선언해, Drop이 usbfwd에 멈추라고 한 뒤에 닫힙니다.
-    #[cfg(windows)]
-    _job: Option<KillOnClose>,
 }
 
 impl Usbfwd {
@@ -129,14 +116,11 @@ impl Usbfwd {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
         if opts.fd_on_stdin {
             cmd.args(["--fd", "0"]).stdin(Stdio::inherit());
         }
         // usbfwd goes when we do, however we go, so it never keeps the adapter from the next run:
-        // on Windows a kill-on-close job does this; elsewhere usbfwd itself watches for its parent
-        // to go. Not PR_SET_PDEATHSIG: that fires when the spawning *thread* exits, and Link::start
+        // it watches for its parent to go. Not PR_SET_PDEATHSIG: that fires when the spawning *thread* exits, and Link::start
         // runs on a tokio blocking thread that exits after 10 idle seconds, killing a healthy
         // usbfwd with it.
         let mut set = |k: &str, v: Option<String>| {
@@ -158,19 +142,10 @@ impl Usbfwd {
         }
         let mut child = cmd.spawn()?;
         RUNNING.store(child.id(), std::sync::atomic::Ordering::Release);
-        #[cfg(windows)]
-        let job = KillOnClose::new(&child)
-            .map_err(|e| tracing::warn!("usbfwd may outlive us: no kill-on-close job ({e})"))
-            .ok();
         let (ready_tx, ready_rx) = mpsc::channel();
         forward(child.stderr.take().unwrap(), "usbfwd", true, Some(ready_tx));
         forward(child.stdout.take().unwrap(), "usbfwd-out", false, None);
-        let mut usbfwd = Usbfwd {
-            child,
-            stop_file,
-            #[cfg(windows)]
-            _job: job,
-        };
+        let mut usbfwd = Usbfwd { child, stop_file };
         let deadline = Instant::now() + opts.ready_timeout;
         loop {
             match ready_rx.recv_timeout(Duration::from_millis(200)) {
@@ -179,11 +154,9 @@ impl Usbfwd {
                     return Ok(usbfwd);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) | Err(mpsc::RecvTimeoutError::Timeout) if !usbfwd.is_running() => {
-                    return Err(io::Error::other(if cfg!(windows) {
-                        "usbfwd exited during bring-up; is the adapter plugged in and bound to WinUSB?"
-                    } else {
-                        "usbfwd exited during bring-up; is the adapter plugged in, and USB access allowed?"
-                    }));
+                    return Err(io::Error::other(
+                        "usbfwd exited during bring-up; is the adapter plugged in, and USB access allowed?",
+                    ));
                 }
                 Err(_) if Instant::now() >= deadline => {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "usbfwd did not bring the radio up in time"));
@@ -225,54 +198,7 @@ impl Drop for Usbfwd {
     }
 }
 
-#[cfg(windows)]
-/// 핸들이 닫히면 usbfwd를 끝내는 작업 개체: Usbfwd를 버릴 때, 또는 이 프로세스가 버리지 못하고 죽을
-/// 때(강제 종료 등). 남겨진 usbfwd는 다음 실행이 어댑터를 못 쓰게 막습니다.
-struct KillOnClose(windows_sys::Win32::Foundation::HANDLE);
-
 // SAFETY: 작업 핸들은 어느 스레드에서든 쓰고 닫을 수 있습니다.
-#[cfg(windows)]
-unsafe impl Send for KillOnClose {}
-
-#[cfg(windows)]
-impl KillOnClose {
-    fn new(child: &Child) -> io::Result<Self> {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-        };
-        // SAFETY: 새 작업 개체를 설정하고 자식의 핸들을 줍니다. 실패하면 닫습니다.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let set = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&raw const info).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
-                let e = io::Error::last_os_error();
-                CloseHandle(job);
-                return Err(e);
-            }
-            Ok(KillOnClose(job))
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for KillOnClose {
-    fn drop(&mut self) {
-        // SAFETY: 우리 핸들을 한 번 닫습니다.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
-    }
-}
 
 /// 자식의 줄을 로그에 남기고 (stderr는 info, stdout은 debug), 준비 줄을 ready에 넘깁니다.
 fn forward(out: impl Read + Send + 'static, name: &'static str, info: bool, ready: Option<mpsc::Sender<String>>) {

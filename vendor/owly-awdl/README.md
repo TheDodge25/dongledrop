@@ -4,7 +4,7 @@ The AWDL node of [owly](https://github.com/t4t5/owly) v0.4.0 (commit
 `2e9b2b0228432d5e402a9c90a031b419960d0bd1`), MIT, see `LICENSE`. The original overview is in
 `UPSTREAM-README.md`.
 
-This copy carries changes for Windows radios, under the same license:
+This copy carries changes for DongleDrop's radio, under the same license:
 
 - received frames carry a host timestamp (`Input::FrameAt`, `driver::Received::received_at`); the
   driver services due timers before traffic, polls both directions fairly, bounds its retry

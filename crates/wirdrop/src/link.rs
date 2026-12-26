@@ -2,7 +2,6 @@
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
-#[cfg(not(windows))]
 use std::sync::Arc;
 
 use owly_awdl::driver::{self, Running};
@@ -13,17 +12,13 @@ use owly_airdrop::driver::net::Net;
 
 use crate::air::UdpAir;
 use crate::config::{DEFAULT_CHANNEL, Tuning, VISIT_SLOTS, awdl_config, roam_blocks, same_80mhz};
-#[cfg(windows)]
-use crate::netif::{self, WintunNetif};
 use crate::usbfwd::{Usbfwd, UsbfwdOptions};
 
-/// The link's IPv6 MTU (as awdl0's on Windows, where every speed was measured).
-#[cfg(not(windows))]
+/// The link's IPv6 MTU.
 const MTU: u32 = 1450;
 
-/// [LinkConfig::air_in_flight] for the in-app stack: four of usbfwd's USB batches (32 frames),
+/// The default [LinkConfig::air_in_flight]: four of usbfwd's USB batches (32 frames),
 /// about 180 KB, or 25 ms at 7 MB/s, where a TCP resend waited about a second behind 16 MB.
-#[cfg(not(windows))]
 pub const AIR_IN_FLIGHT: u64 = 128;
 
 #[derive(Debug, Clone)]
@@ -38,60 +33,39 @@ pub struct LinkConfig {
     /// WinUSB에 묶인 Realtek USB 어댑터를 맡는 usbfwd 자식 프로세스.
     pub usbfwd: UsbfwdOptions,
     pub tuning: Tuning,
-    /// wintun.dll (wintun.net의 서명된 빌드).
-    pub wintun_dll: PathBuf,
-    pub interface_name: String,
     pub mtu: u32,
-    /// In-app stack only: a file that lists its open TCP connections while the link runs. A link
+    /// A file that lists its open TCP connections while the link runs. A link
     /// started after a crash or a kill closes those a peer may still hold (an iPad we were
     /// sending to otherwise ignored our next requests): see
     /// [crate::usernet::Resetter::close_leftovers]. Kept in the state folder.
     pub connections_file: Option<PathBuf>,
     /// Unicast data waits in the node while this many frames are on their way to usbfwd's radio
     /// (0: the node hands usbfwd all it has, and it waits in usbfwd's socket buffer). See
-    /// [UdpAir::open]. With a limit the in-app stack also sends TCP resends ahead of the data it
+    /// [UdpAir::open]. With a limit the TCP/IP stack also sends TCP resends ahead of the data it
     /// queued, which then waits there instead ([crate::usernet::start]).
     pub air_in_flight: u64,
 }
 
 impl LinkConfig {
-    /// usbfwd를 거치는 USB 어댑터, [DEFAULT_CHANNEL], 재서 가장 좋았던 설정.
-    pub fn usb(name: impl Into<String>, mac: [u8; 6], usbfwd_exe: impl Into<PathBuf>, wintun_dll: impl Into<PathBuf>) -> Self {
+    /// usbfwd at usbfwd_exe drives the adapter (on Android, with the usbfs fd the app put on this
+    /// process's stdin: see [UsbfwdOptions::fd_on_stdin]), and AirDrop runs on a TCP/IP stack in
+    /// this process, so nothing needs root or a VPN. Starts on [DEFAULT_CHANNEL], with the settings
+    /// that measured best.
+    pub fn new(name: impl Into<String>, mac: [u8; 6], usbfwd_exe: impl Into<PathBuf>) -> Self {
         LinkConfig {
             name: name.into(),
             mac,
             channel: DEFAULT_CHANNEL,
             usbfwd: UsbfwdOptions::new(usbfwd_exe),
             tuning: Tuning::usb_adapter(),
-            wintun_dll: wintun_dll.into(),
-            interface_name: "awdl0".into(),
-            #[cfg(windows)]
-            mtu: netif::MTU,
-            #[cfg(not(windows))]
             mtu: MTU,
             connections_file: None,
-            air_in_flight: 0,
-        }
-    }
-
-    /// Android and Linux: usbfwd at usbfwd_exe drives the adapter (on Android, with the usbfs fd
-    /// the app put on this process's stdin: see [UsbfwdOptions::fd_on_stdin]), and AirDrop runs on
-    /// a TCP/IP stack in this process, so nothing needs root or a VPN.
-    #[cfg(not(windows))]
-    pub fn usb_in_app(name: impl Into<String>, mac: [u8; 6], usbfwd_exe: impl Into<PathBuf>) -> Self {
-        let mut cfg = LinkConfig {
             air_in_flight: AIR_IN_FLIGHT,
-            ..LinkConfig::usb(name, mac, usbfwd_exe, PathBuf::new())
-        };
-        // Off: the same 270 MB video took 55.6 s with 8 hardware retries and no far follow, and
-        // 68.1 and 64.9 s with 32 retries and far follow, with hops of 18.8 and 5.0 ms.
-        cfg.tuning.follow_far = false;
-        cfg
+        }
     }
 }
 
-/// 소켓에서 보는 awdl0. On Android and Linux, the in-app stack: `net` makes its sockets, and the
-/// index is 0.
+/// The link as sockets see it: `net` makes them, on the TCP/IP stack in this process. The index is 0.
 #[derive(Debug, Clone)]
 pub struct Interface {
     pub index: u32,
@@ -111,16 +85,10 @@ pub struct Link {
     usbfwd: Option<Usbfwd>,
     peers: watch::Receiver<Vec<PeerInfo>>,
     failed: watch::Receiver<Option<String>>,
-    resets: watch::Receiver<u64>,
     interface: Interface,
-    _timer: TimerPeriod,
-    /// Where nothing resets the link's IPv6 (the in-app stack), keeps [Link::ipv6_resets] open.
-    _resets_tx: Option<watch::Sender<u64>>,
-    /// Ends the in-app stack's TCP on stop.
-    #[cfg(not(windows))]
+    /// Ends the stack's TCP connections on stop.
     resetter: crate::usernet::Resetter,
     /// Keeps [LinkConfig::connections_file].
-    #[cfg(not(windows))]
     keeper: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -128,7 +96,6 @@ impl Link {
     /// 링크를 올립니다. awdl0을 만들고 USB 어댑터를 올리는 동안(나란히, 몇 초) 막히므로 블로킹
     /// 스레드(tokio::task::spawn_blocking)에서 부르세요. awdl0 때문에 관리자 권한이 필요합니다.
     pub fn start(cfg: LinkConfig) -> io::Result<Link> {
-        let timer = TimerPeriod::new();
         let mut awdl = awdl_config(cfg.mac, &cfg.name, cfg.channel, &cfg.tuning)?;
         if cfg.tuning.follow_channels && cfg.usbfwd.bandwidth_mhz == 80 {
             awdl.follow = same_80mhz(cfg.channel);
@@ -149,53 +116,27 @@ impl Link {
         if cfg.tuning.beamformee {
             usb.env.push(("USBFWD_BFEE".into(), "1".into()));
         }
-        // awdl0(Wintun 어댑터)을 만드는 일과 USB 어댑터를 올리는 일은 각각 몇 초씩 걸리고 서로를 기다리지
-        // 않으므로 나란히 합니다. awdl0이 실패하면 띄운 usbfwd를 버리고, 그러면 usbfwd도 멈춥니다.
-        #[cfg(windows)]
-        let (netif, usbfwd, interface, resets, resets_tx) = {
-            let (netif, started) = std::thread::scope(|s| {
-                let usbfwd = s.spawn(|| Usbfwd::start(&usb, cfg.mac, cfg.channel));
-                let netif = WintunNetif::open(&cfg.wintun_dll, &cfg.interface_name, MacAddr(cfg.mac), cfg.mtu);
-                let started = usbfwd.join().unwrap_or_else(|_| Err(io::Error::other("usbfwd's start panicked")));
-                (netif, started)
-            });
-            let netif = netif?;
-            let usbfwd = started?;
-            let interface = Interface {
-                index: netif.index(),
-                addr: netif.addr(),
-                net: Net::Os,
-            };
-            let resets = netif.resets();
-            (netif, usbfwd, interface, resets, None)
-        };
-        // The in-app stack starts at once (call this within the app's tokio runtime, which runs
-        // it: spawn_blocking does); only the adapter takes time.
-        #[cfg(not(windows))]
-        let (resetter, keeper);
-        #[cfg(not(windows))]
-        let (netif, usbfwd, interface, resets, resets_tx) = {
-            let usbfwd = Usbfwd::start(&usb, cfg.mac, cfg.channel)?;
-            let (net, addr, netif) = crate::usernet::start(cfg.mac, cfg.mtu, cfg.air_in_flight > 0);
-            resetter = netif.resetter();
-            keeper = match (&net, cfg.connections_file.clone()) {
-                (Net::User(user), Some(path)) => {
-                    let leftovers = crate::usernet::read_connections(&path);
-                    if !leftovers.is_empty() {
-                        tracing::info!(
-                            "closing {} TCP connection(s) open when the last run ended, if the peer still holds them",
-                            leftovers.len()
-                        );
-                        let close = resetter.clone().close_leftovers(Arc::downgrade(user), addr, leftovers.clone());
-                        tokio::spawn(close);
-                    }
-                    Some(crate::usernet::keep_connections(Arc::downgrade(user), addr, path, leftovers))
+        // The TCP/IP stack starts at once (call this within the app's tokio runtime, which runs it:
+        // spawn_blocking does); only the adapter takes time.
+        let usbfwd = Usbfwd::start(&usb, cfg.mac, cfg.channel)?;
+        let (net, addr, netif) = crate::usernet::start(cfg.mac, cfg.mtu, cfg.air_in_flight > 0);
+        let resetter = netif.resetter();
+        let keeper = match (&net, cfg.connections_file.clone()) {
+            (Net::User(user), Some(path)) => {
+                let leftovers = crate::usernet::read_connections(&path);
+                if !leftovers.is_empty() {
+                    tracing::info!(
+                        "closing {} TCP connection(s) open when the last run ended, if the peer still holds them",
+                        leftovers.len()
+                    );
+                    let close = resetter.clone().close_leftovers(Arc::downgrade(user), addr, leftovers.clone());
+                    tokio::spawn(close);
                 }
-                _ => None,
-            };
-            let (resets_tx, resets) = watch::channel(0);
-            (netif, usbfwd, Interface { index: 0, addr, net }, resets, Some(resets_tx))
+                Some(crate::usernet::keep_connections(Arc::downgrade(user), addr, path, leftovers))
+            }
+            _ => None,
         };
+        let interface = Interface { index: 0, addr, net };
         let air = UdpAir::open(
             SocketAddr::from(([127, 0, 0, 1], usb.host_port)),
             SocketAddr::from(([127, 0, 0, 1], usb.radio_port)),
@@ -215,37 +156,25 @@ impl Link {
         )?;
         let failed = node.failed();
         tracing::info!(
-            "AWDL up: {} on channel {}, address {}, {}%{}",
+            "AWDL up: {} on channel {}, address {}, {}",
             cfg.name,
             cfg.channel,
             MacAddr(cfg.mac),
-            interface.addr,
-            interface.index
+            interface.addr
         );
         Ok(Link {
             node: Some(node),
             usbfwd: Some(usbfwd),
             peers,
             failed,
-            resets,
             interface,
-            _timer: timer,
-            _resets_tx: resets_tx,
-            #[cfg(not(windows))]
             resetter,
-            #[cfg(not(windows))]
             keeper,
         })
     }
 
     pub fn interface(&self) -> Interface {
         self.interface.clone()
-    }
-
-    /// awdl0의 IPv6가 리셋되었다가 돌아올 때마다 바뀝니다 (VPN이 켜졌다 꺼질 때 등). 그때 awdl0에서
-    /// 듣던 소켓(mDNS, 받는 쪽)은 열린 채로 듣지 못하게 되므로 새로 열어야 합니다.
-    pub fn ipv6_resets(&self) -> watch::Receiver<u64> {
-        self.resets.clone()
     }
 
     /// 유효한 AWDL 상대들. 오고 갈 때마다 바뀝니다.
@@ -266,13 +195,12 @@ impl Link {
         None
     }
 
-    /// Resets every open TCP connection on the in-app stack, ahead of what is still queued for
+    /// Resets every open TCP connection, ahead of what is still queued for
     /// the air, and gives the resets `grace` to go out before the link is stopped. An OS does
-    /// this for a process that exits (so on Windows there's nothing to do); without it an iPad
+    /// this for its own TCP when a process exits; without it an iPad
     /// kept an upload we had stopped open, and ignored our next requests. For the end of a link:
     /// no TCP but the resets goes out after it. Returns how many connections were open.
     pub async fn reset_connections(&self, grace: std::time::Duration) -> usize {
-        #[cfg(not(windows))]
         if let Net::User(net) = &self.interface.net {
             // The list keeps what was open, so the next run probes it in case a reset was lost.
             if let Some(keeper) = &self.keeper {
@@ -298,7 +226,6 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        #[cfg(not(windows))]
         if let Some(keeper) = self.keeper.take() {
             keeper.abort();
         }
@@ -313,41 +240,9 @@ impl Drop for Link {
 /// AWDL 노드는 받은 세그먼트를 모두 호스트 패킷으로, TCP ACK를 모두 프레임으로 바꿉니다. 평범한 일보다
 /// 먼저 하게 해, 바쁜 기기에서도 보내는 쪽 창이 기다리지 않게 합니다.
 fn raise_thread() {
-    #[cfg(windows)]
-    // SAFETY: 부르는 (드라이버) 스레드 자신의 우선순위.
-    unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    }
     // nice -10 if allowed; ignored if not.
-    #[cfg(not(windows))]
     // SAFETY: plain calls on the calling thread.
     unsafe {
         let _ = libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, -10);
-    }
-}
-
-/// 링크가 도는 동안 타이머 해상도 1 ms: AWDL 슬롯은 16 ms이고 owly의 타이머가 제때 울려야 합니다.
-/// (Linux and Android sleep with µs resolution already.)
-#[cfg_attr(not(windows), allow(dead_code))]
-struct TimerPeriod(bool);
-
-impl TimerPeriod {
-    fn new() -> Self {
-        #[cfg(windows)]
-        // SAFETY: 짝을 Drop에서 부르는 winmm 호출.
-        return TimerPeriod(unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) } == 0);
-        #[cfg(not(windows))]
-        TimerPeriod(false)
-    }
-}
-
-impl Drop for TimerPeriod {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        if self.0 {
-            // SAFETY: new의 호출과 짝입니다.
-            unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
-        }
     }
 }

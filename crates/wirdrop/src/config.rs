@@ -103,6 +103,8 @@ impl Tuning {
             awdl_ext_flags: 0,
             follow_channels: true,
             roam: true,
+            // The same 270 MB video took 55.6 s without it, and 68.1 and 64.9 s with it, with hops of
+            // 18.8 and 5.0 ms.
             follow_far: false,
             visit: true,
         }

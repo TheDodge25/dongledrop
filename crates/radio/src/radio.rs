@@ -646,14 +646,11 @@ impl Radio {
                 buf[28..32].copy_from_slice(&w7.to_le_bytes());
                 checksum(&mut buf[..TX_DESC_SIZE]);
             }
-            // Linux and Android: up to 16 transfers in flight, as rtw88_usb submits them; one
+            // Up to 16 transfers in flight, as rtw88_usb submits them; one
             // blocking transfer at a time capped sending at about 5,000 frames a second.
-            #[cfg(not(windows))]
             chip.regs
                 .usb
                 .bulk_write_queued(ep, std::mem::replace(&mut buf, Vec::with_capacity(20 * 1024)))?;
-            #[cfg(windows)]
-            chip.regs.usb.bulk_write(ep, &buf)?;
             sent += n;
         }
         Ok(sent)

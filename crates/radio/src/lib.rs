@@ -6,7 +6,7 @@
 //! BSD-3-Clause 라이선스로 옮겼습니다 (NOTICE.md 참고). 펌웨어는 linux-firmware의 Realtek
 //! rtw8822b_fw.bin과 rtw8922a_fw-4.bin이고, 수정 없이 재배포할 수 있습니다
 //! (firmware/LICENCE.rtlwifi_firmware.txt).
-#![cfg(any(windows, target_os = "linux", target_os = "android"))]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 pub mod chip;
 pub mod dm;
@@ -16,13 +16,7 @@ mod generated;
 pub mod radio;
 pub mod rtl8822b;
 pub mod rtl8922a;
-#[cfg(windows)]
 pub mod usb;
-// Linux and Android: the same API over usbfs (an Android app passes the fd it got from UsbManager).
-#[cfg(not(windows))]
-#[path = "usb_linux.rs"]
-pub mod usb;
-mod usb_common;
 
 pub use radio::{Config, PhyStatus, Radio, RxFrame, TxFrame, TxRate};
 pub use usb::{Usb, UsbId};

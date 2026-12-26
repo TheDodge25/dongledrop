@@ -1,10 +1,8 @@
-//! wirdrop-cli: wirdrop 라이브러리로 보내고 받습니다. 관리자 권한으로 실행하세요 (Wintun, 방화벽
-//! 규칙).
-//!
-//! Android (and Linux): AirDrop runs on a TCP/IP stack inside the process, so no root, VPN or
-//! firewall rule. An app that holds USB permission puts the adapter's usbfs fd on our stdin and
-//! passes --fd-stdin; usbfwd inherits it. Give --usbfwd, --state and --save, and --answers or
-//! --accept-all (stdin is the adapter then, not a terminal).
+//! wirdrop-cli: the engine as a program, which the app runs. It sends and receives with the wirdrop
+//! library. AirDrop runs on a TCP/IP stack inside the process, so it needs no root, VPN or firewall
+//! rule. An app that holds USB permission puts the adapter's usbfs fd on our stdin and passes
+//! --fd-stdin; usbfwd inherits it. Give --usbfwd, --state and --save, and --answers or --accept-all
+//! (stdin is the adapter then, not a terminal).
 //!
 //!     wirdrop-cli receive [--save DIR] [--accept-all | --answers DIR]
 //!     wirdrop-cli send FILE... [--to NAME | --pick-file PATH] [--wait SECS] [--wake-external]
@@ -18,27 +16,26 @@
 //! [request_line]) by making an empty file in DIR, `accept-ID` or `decline-ID`. We empty DIR first:
 //! IDs start again at 1 each run, and an old answer must not accept a new request. A request nobody
 //! answers is declined after a minute (`withdrawn ID`).
-//! --files-socket NAME (Android, Linux): the app hands us the files to send already open, on the
+//! --files-socket NAME: the app hands us the files to send already open, on the
 //! abstract Unix socket NAME (see wirdrop::handoff), instead of copying them to paths first.
-//! --wake-external: the app sends the AirDrop BLE wake advert itself (Android has no BLE here).
-//! --air-in-flight N (Android, Linux): frames on their way to the radio at most before our data
+//! --wake-external: the app sends the AirDrop BLE wake advert, which wakes sleeping receivers.
+//! --air-in-flight N: frames on their way to the radio at most before our data
 //! waits (LinkConfig::air_in_flight; default 128, 0 = no limit).
-//! --no-follow-far (Android, Linux): don't follow the peer into the other 80 MHz.
+//! --follow-far: follow the peer into the other 80 MHz too (Tuning::follow_far).
 //! --tx-power N: this transmit power index (0-63) with a T3U Nano, instead of its calibrated ones
 //! (UsbfwdOptions::tx_power).
 //! --no-visit: don't look for devices on the other of channels 44 and 149 while waiting.
 //!
-//! 옵션: --name NAME (기본: 컴퓨터 이름), --usbfwd PATH, --wintun PATH, --state DIR, --apple-id
-//! DIR|none, --channel N, --no-tx-ampdu (상대에게 Block Ack 세션과 A-MPDU 안 씀), --rx-stbc (STBC
-//! 수신 알림), --beamformee (상대가 우리 쪽으로 빔포밍), --data-vht NSS/MCS|off (유니캐스트 데이터
-//! 속도, 기본 1/5; off는 54 Mbit/s 레거시), --stop-file PATH (이 파일이 생기면 멈춤).
+//! Other options: --name NAME (default "Android"), --usbfwd PATH (default: beside this program),
+//! --state DIR, --apple-id DIR, --channel N, --no-tx-ampdu (no Block Ack session or A-MPDU towards the
+//! peer), --rx-stbc (announce STBC reception), --beamformee (let the peer beamform towards us),
+//! --data-vht NSS/MCS|off (unicast data rate, default 1/5; off is 54 Mbit/s legacy), --stop-file PATH
+//! (stop once this file exists).
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
-#[cfg(windows)]
-use wirdrop::FirewallRules;
 use wirdrop::airdrop::{self, AskRequest, Offer, Payload, ReceiverEvent, Request, SendEvent};
 use wirdrop::config::DEFAULT_CHANNEL;
 use wirdrop::known::{Known, Standing};
@@ -82,7 +79,6 @@ struct Args {
     files_socket: Option<String>,
     name: String,
     usbfwd: PathBuf,
-    wintun: PathBuf,
     state: PathBuf,
     apple_id: Option<PathBuf>,
     channel: u8,
@@ -100,7 +96,7 @@ struct Args {
     tx_ampdu: bool,
     /// Move our channel to where the peer sending to us spends its slots (Tuning::roam).
     roam: bool,
-    /// Follow the peer into the other 80 MHz too (Tuning::follow_far), where the default allows.
+    /// Follow the peer into the other 80 MHz too (Tuning::follow_far).
     follow_far: bool,
     /// Look on the other of 44 and 149 too while no transfer runs (Tuning::visit).
     visit: bool,
@@ -108,7 +104,7 @@ struct Args {
     beamformee: bool,
     data_vht: Option<String>,
     tx_power: Option<u8>,
-    /// The app sends the BLE wake advert itself (Android): don't try to, and knock as if we did.
+    /// The app sends the Bluetooth wake advert: knock on the AWDL peers it may have woken.
     wake_external: bool,
     air_in_flight: Option<u64>,
 }
@@ -117,27 +113,17 @@ fn bad(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.into())
 }
 
-/// 있는 첫 후보, 없으면 첫 후보.
-fn pick(candidates: &[Option<PathBuf>]) -> PathBuf {
-    let c: Vec<&PathBuf> = candidates.iter().flatten().collect();
-    c.iter().find(|p| p.is_file()).or(c.first()).map(|p| p.to_path_buf()).unwrap_or_default()
-}
-
 fn parse() -> io::Result<Args> {
-    let beside = |f: &str| std::env::current_exe().ok().map(|e| e.with_file_name(f));
     let mut a = Args {
         cmd: String::new(),
         files: Vec::new(),
         files_socket: None,
-        name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| if cfg!(windows) { "Windows PC" } else { "Android" }.into()),
-        usbfwd: pick(&[beside(if cfg!(windows) { "usbfwd.exe" } else { "usbfwd" })]),
-        wintun: pick(&[beside("wintun.dll")]),
-        state: State::default_dir().unwrap_or_default(),
-        apple_id: wirdrop::default_apple_id_dir(),
+        name: "Android".into(),
+        usbfwd: std::env::current_exe().map(|e| e.with_file_name("usbfwd")).unwrap_or_default(),
+        state: PathBuf::new(),
+        apple_id: None,
         channel: DEFAULT_CHANNEL,
-        save: std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join(r"Downloads\AirDrop"))
-            .unwrap_or_default(),
+        save: PathBuf::new(),
         accept_all: false,
         answers: None,
         to: None,
@@ -147,7 +133,7 @@ fn parse() -> io::Result<Args> {
         fd_stdin: false,
         tx_ampdu: true,
         roam: true,
-        follow_far: true,
+        follow_far: false,
         visit: true,
         rx_stbc: false,
         beamformee: false,
@@ -162,12 +148,8 @@ fn parse() -> io::Result<Args> {
         match arg.as_str() {
             "--name" => a.name = value()?,
             "--usbfwd" => a.usbfwd = value()?.into(),
-            "--wintun" => a.wintun = value()?.into(),
             "--state" => a.state = value()?.into(),
-            "--apple-id" => {
-                let v = value()?;
-                a.apple_id = (v != "none").then(|| v.into());
-            }
+            "--apple-id" => a.apple_id = Some(value()?.into()),
             "--channel" => a.channel = value()?.parse().map_err(|_| bad("--channel N"))?,
             "--save" => a.save = value()?.into(),
             "--accept-all" => a.accept_all = true,
@@ -178,7 +160,7 @@ fn parse() -> io::Result<Args> {
             "--stop-file" => a.stop_file = Some(value()?.into()),
             "--fd-stdin" => a.fd_stdin = true,
             "--no-roam" => a.roam = false,
-            "--no-follow-far" => a.follow_far = false,
+            "--follow-far" => a.follow_far = true,
             "--no-visit" => a.visit = false,
             "--tx-ampdu" => a.tx_ampdu = true,
             "--no-tx-ampdu" => a.tx_ampdu = false,
@@ -195,7 +177,7 @@ fn parse() -> io::Result<Args> {
         }
     }
     if a.state.as_os_str().is_empty() {
-        return Err(bad("give --state DIR (no LOCALAPPDATA here)"));
+        return Err(bad("give --state DIR"));
     }
     if a.save.as_os_str().is_empty() {
         return Err(bad("give --save DIR"));
@@ -236,12 +218,7 @@ async fn run() -> io::Result<()> {
     let state = State::open(&args.state)?;
     let identity = Identity::load(args.apple_id.as_deref(), state.dir())?;
     let profile = Profile::new(&args.name, state.service_id()?);
-    #[cfg(windows)]
-    let _firewall = FirewallRules::allow_current_exe(airdrop::PORT)?;
-    #[cfg(windows)]
-    let mut config = LinkConfig::usb(&args.name, state.awdl_mac()?, &args.usbfwd, &args.wintun);
-    #[cfg(not(windows))]
-    let mut config = LinkConfig::usb_in_app(&args.name, state.awdl_mac()?, &args.usbfwd);
+    let mut config = LinkConfig::new(&args.name, state.awdl_mac()?, &args.usbfwd);
     config.usbfwd.fd_on_stdin = args.fd_stdin;
     config.connections_file = Some(state.dir().join("tcp-connections.txt"));
     if let Some(n) = args.air_in_flight {
@@ -250,7 +227,7 @@ async fn run() -> io::Result<()> {
     config.channel = args.channel;
     config.tuning.tx_ampdu = args.tx_ampdu;
     config.tuning.roam = args.roam;
-    config.tuning.follow_far &= args.follow_far;
+    config.tuning.follow_far = args.follow_far;
     config.tuning.visit = args.visit;
     config.tuning.rx_stbc = args.rx_stbc;
     config.tuning.beamformee = args.beamformee;
@@ -647,9 +624,9 @@ fn open_files(args: &Args) -> io::Result<Option<OpenFiles>> {
 }
 
 async fn send(args: &Args, open: Option<OpenFiles>, link: &mut Link, identity: &Identity, profile: &Profile) -> io::Result<()> {
-    let mut discovery = Discovery::start(link.interface(), identity, profile, !args.wake_external).await?;
+    let mut discovery = Discovery::start(link.interface(), identity, profile).await?;
     if args.wake_external {
-        discovery.set_external_wake(true);
+        discovery.set_wake(true);
     }
     // Phones the advert woke but that don't answer mDNS: /Discover to each AWDL peer.
     discovery.knock_peers(link.peers());

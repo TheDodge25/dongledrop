@@ -20,7 +20,6 @@
 //! (those lost) and waits of 60 to 110 ms. The model sends what waits in usbfwd's socket only
 //! while the peer is on our channel; on the phone, what waited a second went out whenever it
 //! came up.
-#![cfg(not(windows))]
 
 use std::collections::VecDeque;
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};

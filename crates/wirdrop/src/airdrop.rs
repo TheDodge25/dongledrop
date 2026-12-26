@@ -30,7 +30,6 @@ pub use owly_airdrop::proto::mdns::Found;
 pub use owly_airdrop::proto::messages::{AskFile, AskRequest, Offer};
 pub use owly_airdrop::proto::sender::Outcome;
 
-use crate::ble::BleWake;
 use crate::identity::{Account, Identity};
 use crate::link::Interface;
 
@@ -305,14 +304,11 @@ pub struct Discovery {
     events: mpsc::Receiver<Discovered>,
     senders: Arc<[Arc<Sender>]>,
     task: JoinHandle<()>,
-    wake: Option<BleWake>,
-    /// 로그인한 계정들. BLE 광고에 그 해시가 실립니다.
-    signed_in: Vec<Account>,
     /// 모든 계정, 첫 계정이 먼저. 두드리기([Discovery::knock_peers])에 씁니다.
     accounts: Arc<[Account]>,
     interface: Interface,
     found: mpsc::Sender<Discovered>,
-    /// BLE 광고가 켜져 있습니다: 그때만 AWDL 상대를 두드립니다.
+    /// The app's Bluetooth wake advert is up: AWDL peers are knocked on only then.
     waking: watch::Sender<bool>,
     seen: Arc<Mutex<Seen>>,
     knock: Option<JoinHandle<()>>,
@@ -356,21 +352,20 @@ fn seen(s: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
 impl Discovery {
     /// 찾기를 시작합니다. wake면 BLE로 광고도 합니다. Apple ID 신원이면 그 인증서가 TLS
     /// 핸드셰이크에 들어가고, "연락처만" 모드의 폰은 우리를 띄우기 전에 확인 기록과 대조합니다.
-    pub async fn start(interface: Interface, identity: &Identity, profile: &Profile, wake: bool) -> io::Result<Discovery> {
-        Self::start_as(interface, &[(identity.clone(), profile.clone())], wake).await
+    pub async fn start(interface: Interface, identity: &Identity, profile: &Profile) -> io::Result<Discovery> {
+        Self::start_as(interface, &[(identity.clone(), profile.clone())]).await
     }
 
     /// [Discovery::start]와 같되, PC의 Apple ID마다 보내는 쪽을 둡니다 (그 신원과 profile, 첫
     /// 계정이 먼저). 찾은 받는 기기마다 계정을 차례로 바꿔 물어 그 계정의 기기인 것을 찾고, 없으면
     /// 기록을 받는 첫 계정(연락처), 그것도 없으면 이름을 받는 첫 계정으로 합니다. [Target::via]가
     /// 그 계정을 알려 주고, 거기로 보낼 때 그 계정으로 보냅니다.
-    pub async fn start_as(interface: Interface, accounts: &[(Identity, Profile)], wake: bool) -> io::Result<Discovery> {
+    pub async fn start_as(interface: Interface, accounts: &[(Identity, Profile)]) -> io::Result<Discovery> {
         crate::init_tls();
         if accounts.is_empty() {
             return Err(io::Error::other("no account to send as"));
         }
         let handles: Vec<Account> = accounts.iter().map(|(i, _)| i.account().cloned().unwrap_or_default()).collect();
-        let signed_in: Vec<Account> = handles.iter().filter(|a| a.get().is_some()).cloned().collect();
         let mut senders = Vec::new();
         for ((identity, profile), account) in accounts.iter().zip(&handles) {
             let config = sender_config(profile, account.clone());
@@ -391,21 +386,17 @@ impl Discovery {
             seen_so_far.clone(),
             tx.clone(),
         ));
-        let mut discovery = Discovery {
+        Ok(Discovery {
             events,
             senders,
             task,
-            wake: None,
-            signed_in,
             accounts,
             interface,
             found: tx,
             waking: watch::Sender::new(false),
             seen: seen_so_far,
             knock: None,
-        };
-        discovery.set_wake(wake).await;
-        Ok(discovery)
+        })
     }
 
     /// mDNS에 안 보이는 상대 가운데서도 받는 기기를 찾습니다 (owly DISC-5). BLE 광고가 켜져 있는
@@ -429,41 +420,10 @@ impl Discovery {
         self.knock = Some(tokio::spawn(task));
     }
 
-    /// 폰 깨우기를 켜거나 끕니다: 화면이 켜진 주변 iPhone이 AirDrop을 켜게 하는 BLE 광고. 찾은 받는
-    /// 기기는 어느 쪽이든 떠날 때까지 목록에 남습니다.
-    pub async fn set_wake(&mut self, on: bool) {
-        if !on {
-            self.wake = None;
-            self.waking.send_replace(false);
-            return;
-        }
-        if self.wake.is_some() {
-            return;
-        }
-        let signed_in = self.signed_in.clone();
-        self.wake = match tokio::task::spawn_blocking(move || BleWake::start_for(&signed_in)).await {
-            Ok(Ok(w)) => Some(w),
-            Ok(Err(e)) => {
-                tracing::warn!("no BLE advert, so only awake phones will be found: {e}");
-                None
-            }
-            Err(e) => {
-                tracing::warn!("no BLE advert: {e}");
-                None
-            }
-        };
-        self.waking.send_replace(self.wake.is_some());
-    }
-
-    /// BLE 광고가 켜져 있습니다.
-    pub fn waking(&self) -> bool {
-        self.wake.is_some()
-    }
-
-    /// The wake advert is sent by someone else (an Android app through its own Bluetooth API):
-    /// knocking ([Discovery::knock_peers]) goes on as it does while our own advert is up.
-    pub fn set_external_wake(&mut self, on: bool) {
-        self.waking.send_replace(on || self.wake.is_some());
+    /// The app is sending the Bluetooth advert that makes nearby Apple devices with their screen on
+    /// turn AirDrop on, or has stopped. Receivers already found stay listed until they leave.
+    pub fn set_wake(&mut self, on: bool) {
+        self.waking.send_replace(on);
     }
 
     /// 다음으로 찾았거나 잃은 받는 기기. 찾기가 멈추면 None. 취소해도 안전해 select! 반복문에 둘 수

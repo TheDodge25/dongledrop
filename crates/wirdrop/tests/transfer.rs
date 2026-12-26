@@ -1,6 +1,5 @@
 //! Whole transfers between two of our own ends, each on its in-app stack (src/usernet.rs): found
 //! by mDNS, asked, answered, and carried over TLS, as on the phone but for the radio.
-#![cfg(not(windows))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -103,7 +102,7 @@ async fn ends(scratch: &Scratch, n: u8, per_ms: usize, lose_every: u64) -> Ends 
     let (receiving, events) = airdrop::receive(b.clone(), &id_b, &Profile::new("B", "0123456789ab"), scratch.0.join("in"))
         .await
         .unwrap();
-    let mut discovery = Discovery::start(a, &id_a, &Profile::new("A", "486ac2a94ac6"), false).await.unwrap();
+    let mut discovery = Discovery::start(a, &id_a, &Profile::new("A", "486ac2a94ac6")).await.unwrap();
     let target = timeout(LONG, async {
         loop {
             if let Discovered::Found(target) = discovery.next().await.unwrap() {

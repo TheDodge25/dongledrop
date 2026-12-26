@@ -7,39 +7,18 @@ license = "MIT"
 description = "AirDrop-compatible file transfer: AWDL through a USB Realtek adapter driven by usbfwd, and owly's AirDrop protocol. From WirDrop (https://github.com/JungyoKim/WirDrop)"
 publish = false
 
+# AirDrop runs over a TCP/IP stack in the process (usernet), so the link needs no network interface.
 [dependencies]
 owly-awdl = { path = "../../vendor/owly-awdl", features = ["driver"] }
-owly-airdrop = { path = "../../vendor/owly-airdrop", features = ["mdns"] }
+owly-airdrop = { path = "../../vendor/owly-airdrop", features = ["mdns", "usernet"] }
+tokio-smoltcp = { path = "../../vendor/tokio-smoltcp" }
+futures = "0.3"
 getrandom = "0.3"
+libc = "0.2"
 ring = { version = "0.17", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "fs", "io-util"] }
 tracing = "0.1"
-
-[target.'cfg(windows)'.dependencies]
-wintun = "0.5.1"
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Media",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_NetworkManagement_Ndis",
-    "Win32_Networking_WinSock",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-] }
-windows = { version = "0.62", features = [
-    "Devices_Bluetooth_Advertisement",
-    "Foundation_Collections",
-    "Storage_Streams",
-    "Win32_System_Com",
-] }
-
-# Android and Linux: no interface for the link; AirDrop runs over a TCP/IP stack in the process.
-[target.'cfg(not(windows))'.dependencies]
-owly-airdrop = { path = "../../vendor/owly-airdrop", features = ["mdns", "usernet"] }
-tokio-smoltcp = { path = "../../vendor/tokio-smoltcp" }
-futures = "0.3"
-libc = "0.2"
 
 [dev-dependencies]
 serde_json = "1"

@@ -33,31 +33,18 @@
 //! ~~~
 pub mod air;
 pub mod airdrop;
-#[cfg(windows)]
-pub mod ble;
-// No BLE advertising here yet (Android's comes from the app): sending finds only awake phones.
-#[cfg(not(windows))]
-#[path = "ble_none.rs"]
-pub mod ble;
 pub mod config;
-#[cfg(windows)]
-pub mod firewall;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod handoff;
 pub mod identity;
 pub mod known;
 pub mod link;
-#[cfg(windows)]
-pub mod netif;
 pub mod usbfwd;
-#[cfg(not(windows))]
 pub mod usernet;
 
 pub use airdrop::{Discovered, Discovery, Profile, Receiving, Seat, SendHandle, Target};
 pub use config::{Tuning, VhtMaxMpdu};
-#[cfg(windows)]
-pub use firewall::FirewallRules;
-pub use identity::{Account, Identity, State, default_apple_id_dir};
+pub use identity::{Account, Identity, State};
 pub use link::{Interface, Link, LinkConfig};
 pub use usbfwd::UsbfwdOptions;
 

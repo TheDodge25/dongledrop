@@ -73,6 +73,6 @@ redistributable in binary form without modification); linux-firmware's WHENCE li
 
 ## Everything else
 
-The rest of this crate (the WinUSB transport, the usbfwd relay, and the glue) is WirDrop's own
+The rest of this crate (the USB transport, the usbfwd relay, and the glue) is WirDrop's own
 code under the MIT license (../../LICENSE).
 

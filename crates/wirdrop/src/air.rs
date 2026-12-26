@@ -21,8 +21,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-#[cfg(windows)]
-use std::os::windows::io::AsRawSocket;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::time::{Duration, Instant};
@@ -262,64 +261,9 @@ impl UdpAir {
     }
 }
 
-/// 소켓 버퍼를 SOCK_BUF로 키우고 (전, 후) 받기 버퍼 크기를 돌려줍니다.
-#[cfg(windows)]
-fn tune(sock: &UdpSocket) -> (i32, i32) {
-    use windows_sys::Win32::Networking::WinSock::{SO_RCVBUF, SO_SNDBUF, SOL_SOCKET, getsockopt, setsockopt};
-    let s = sock.as_raw_socket() as usize;
-    let rcvbuf = || {
-        let mut v = 0i32;
-        let mut n = 4i32;
-        // SAFETY: 우리 소켓의 int 옵션 하나를 v에 읽습니다.
-        unsafe { getsockopt(s, SOL_SOCKET, SO_RCVBUF, &mut v as *mut i32 as *mut u8, &mut n) };
-        v
-    };
-    let before = rcvbuf();
-    let size = SOCK_BUF.to_ne_bytes();
-    // SAFETY: 우리 소켓에 대한 평범한 int 소켓 옵션.
-    unsafe {
-        setsockopt(s, SOL_SOCKET, SO_RCVBUF, size.as_ptr(), 4);
-        setsockopt(s, SOL_SOCKET, SO_SNDBUF, size.as_ptr(), 4);
-    }
-    (before, rcvbuf())
-}
-
-/// 받을 데이터그램이 생길 때까지 최대 `ms` 밀리초 기다립니다. 소켓에 받기 시간 제한(SO_RCVTIMEO)을 걸고
-/// 기다리면 Windows는 시간이 다 되는 바로 그때 도착한 데이터그램을 가끔 삼킵니다 (1 ms 제한으로 20만 개 중
-/// 7~159개, usbfwd의 readable과 같은 까닭).
-#[cfg(windows)]
-fn readable(sock: &UdpSocket, ms: i32) -> bool {
-    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
-    let mut fd = WSAPOLLFD {
-        fd: sock.as_raw_socket() as usize,
-        events: POLLRDNORM,
-        revents: 0,
-    };
-    // SAFETY: 우리 소켓 하나를 기다립니다.
-    match unsafe { WSAPoll(&mut fd, 1, ms) } {
-        0 => false,
-        n if n > 0 => true,
-        _ => {
-            std::thread::sleep(Duration::from_millis(ms.max(1) as u64));
-            false
-        }
-    }
-}
-
-/// 바로 받을 데이터그램이 있는지.
-#[cfg(windows)]
-fn pending(sock: &UdpSocket) -> bool {
-    use windows_sys::Win32::Networking::WinSock::{FIONREAD, ioctlsocket};
-    let mut n = 0u32;
-    // SAFETY: 우리 소켓에 대한 FIONREAD.
-    unsafe { ioctlsocket(sock.as_raw_socket() as usize, FIONREAD, &mut n) == 0 && n > 0 }
-}
-
 /// SOCK_BUF socket buffers (the kernel may cap them at net.core.rmem_max); returns the receive
 /// buffer's size (before, after).
-#[cfg(not(windows))]
 fn tune(sock: &UdpSocket) -> (i32, i32) {
-    use std::os::fd::AsRawFd;
     let fd = sock.as_raw_fd();
     let rcvbuf = || {
         let mut v: libc::c_int = 0;
@@ -344,10 +288,8 @@ fn tune(sock: &UdpSocket) -> (i32, i32) {
     (before, rcvbuf())
 }
 
-/// Waits up to `ms` milliseconds for a datagram (poll, as on Windows).
-#[cfg(not(windows))]
+/// Waits up to `ms` milliseconds for a datagram.
 fn readable(sock: &UdpSocket, ms: i32) -> bool {
-    use std::os::fd::AsRawFd;
     let mut fd = libc::pollfd {
         fd: sock.as_raw_fd(),
         events: libc::POLLIN,
@@ -365,9 +307,7 @@ fn readable(sock: &UdpSocket, ms: i32) -> bool {
 }
 
 /// Whether a datagram is waiting.
-#[cfg(not(windows))]
 fn pending(sock: &UdpSocket) -> bool {
-    use std::os::fd::AsRawFd;
     let mut n: libc::c_int = 0;
     // SAFETY: FIONREAD on our own socket into a local int.
     unsafe { libc::ioctl(sock.as_raw_fd(), libc::FIONREAD, &mut n) == 0 && n > 0 }

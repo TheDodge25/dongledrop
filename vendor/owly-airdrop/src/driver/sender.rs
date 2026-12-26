@@ -655,11 +655,6 @@ fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buf, at)
 }
 
-#[cfg(windows)]
-fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
-    std::os::windows::fs::FileExt::seek_read(file, buf, at)
-}
-
 /// A file the odc archive can hold.
 fn fits(what: &str, meta: &std::fs::Metadata) -> io::Result<()> {
     if meta.len() > cpio::ODC_MAX_SIZE {
@@ -668,11 +663,8 @@ fn fits(what: &str, meta: &std::fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-/// A directory's entries to send, in name order. Links (symlinks and
-/// junctions, which could lead outside it or round in a loop), special files
-/// and, on Windows, files that are both hidden and system (desktop.ini,
-/// Thumbs.db) are left out. Other reparse points, such as OneDrive's files
-/// kept online, are read like any file.
+/// A directory's entries to send, in name order. Symlinks (which could lead
+/// outside it or round in a loop) and special files are left out.
 fn children(
     path: &Path,
     check: &dyn Fn() -> io::Result<()>,
@@ -703,14 +695,6 @@ fn children(
         let meta = std::fs::symlink_metadata(child.path())?;
         if meta.file_type().is_symlink() {
             continue;
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const HIDDEN_SYSTEM: u32 = 0x2 | 0x4;
-            if meta.file_attributes() & HIDDEN_SYSTEM == HIDDEN_SYSTEM {
-                continue;
-            }
         }
         if meta.is_dir() || meta.is_file() {
             out.push((child_name, child.path(), meta));

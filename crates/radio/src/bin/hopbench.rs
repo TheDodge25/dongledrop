@@ -2,7 +2,7 @@
 //!
 //!     hopbench [--channels 44,149] [--bw 80] [--hops 400] [--dwell-ms 50]
 //!              [--mode all|both|none|full,fast,lean,lean+xtal+igi+rxpsel+cck] [--prewake-ms N]
-//!              [--interleave] [--spin] [--dump] [--eco] [--no-rx]
+//!              [--interleave] [--spin] [--dump] [--no-rx]
 //!
 //! full: Rtl8822b::set_channel per hop, as WirDrop changes channel today.
 //! fast: only the register writes that differ between the channels, toggles kept (hop::plan).
@@ -27,12 +27,11 @@
 //! Before the hops it times single USB control transfers (register reads back to back and after
 //! an idle dwell, and register writes of an unchanged value) and, at 80 MHz, WirDrop's
 //! same-block primary-channel move (Rtl8822b::set_primary, as usbfwd follows a peer within 80 MHz).
-//! Like usbfwd it opts out of Windows power throttling (EcoQoS) and runs at high priority; --eco
-//! skips that, for comparison. --no-rx runs without the receive thread.
+//! --no-rx runs without the receive thread.
 //!
 //!     USBFWD_VID / USBFWD_PID   adapter (default 2357:012e, TP-Link Archer T3U Nano)
 //!
-//! Linux and Android: the same, over usbfs. On Android, with no root, the device must come from an
+//! On Android, with no root, the device must come from an
 //! app that holds USB permission: `--fd N` (or a bare trailing number, as termux-usb -e passes it)
 //! uses that file descriptor. HOPBENCH_ARGS adds options when the caller can't pass them.
 
@@ -71,7 +70,6 @@ struct Args {
     spin: bool,
     interleave: bool,
     dump: bool,
-    eco: bool,
     rx: bool,
     fd: Option<i32>,
 }
@@ -88,7 +86,6 @@ fn parse_args() -> io::Result<Args> {
         spin: false,
         interleave: false,
         dump: false,
-        eco: false,
         rx: true,
         fd: None,
     };
@@ -100,10 +97,6 @@ fn parse_args() -> io::Result<Args> {
         match k.as_str() {
             "--dump" => {
                 a.dump = true;
-                continue;
-            }
-            "--eco" => {
-                a.eco = true;
                 continue;
             }
             "--spin" => {
@@ -216,18 +209,7 @@ struct Hop {
 }
 
 fn run() -> io::Result<()> {
-    // Sleep in 1 ms steps rather than Windows' default 15.6 ms tick, as usbfwd does.
-    #[cfg(windows)]
-    // SAFETY: a plain call.
-    unsafe {
-        windows::Win32::Media::timeBeginPeriod(1)
-    };
     let args = parse_args()?;
-    #[cfg(windows)]
-    if !args.eco {
-        full_speed();
-    }
-    #[cfg(not(windows))]
     if let Some(fd) = args.fd {
         wirdrop_radio::usb::use_fd(fd);
     }
@@ -600,36 +582,6 @@ fn print_times(name: &str, us: &mut [u64], ops: Option<f64>) {
         us[us.len() - 1] as f64 / 1000.0,
         ops.map(|o| format!(", {o:.1} USB transfers each")).unwrap_or_default()
     );
-}
-
-/// As usbfwd: out of Windows power throttling (EcoQoS), timer resolution kept, high priority.
-#[cfg(windows)]
-fn full_speed() {
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, HIGH_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetPriorityClass,
-        SetProcessInformation,
-    };
-    let state = PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        StateMask: 0,
-    };
-    // SAFETY: our own process's pseudo handle and a struct of the size passed.
-    if let Err(e) = unsafe {
-        SetProcessInformation(
-            GetCurrentProcess(),
-            ProcessPowerThrottling,
-            &state as *const PROCESS_POWER_THROTTLING_STATE as *const _,
-            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
-        )
-    } {
-        eprintln!("power throttling: {e}");
-    }
-    // SAFETY: our own process's pseudo handle.
-    if let Err(e) = unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) } {
-        eprintln!("priority: {e}");
-    }
 }
 
 #[cfg(test)]

@@ -81,7 +81,7 @@ pub trait Air {
 }
 
 /// The host's end of the link: the network interface its IPv6 sockets use
-/// (a TAP device on Linux, a Wintun adapter on Windows).
+/// (a TAP device on Linux, or a TCP/IP stack in the process).
 pub trait Netif {
     /// The next IPv6 packet the host sends on the link. Dropping the future
     /// loses no packet, as with [`Air::recv`].

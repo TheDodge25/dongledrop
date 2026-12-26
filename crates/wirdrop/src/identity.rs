@@ -70,7 +70,7 @@ impl Identity {
                     Self::anonymous(state_dir)
                 }
             },
-            _ => Self::anonymous(state_dir),
+            None => Self::anonymous(state_dir),
         }
     }
 }
@@ -84,11 +84,6 @@ pub fn load_contacts(dir: &Path, account: &Account) -> Option<usize> {
     let n = set.len();
     account.set_contacts(set);
     Some(n)
-}
-
-/// contact_hashes.txt가 마지막으로 바뀐 때. appleid가 새로 고친 뒤 다시 읽으려고 씁니다.
-pub fn contacts_changed(dir: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(dir.join(CONTACTS_FILE)).and_then(|m| m.modified()).ok()
 }
 
 const CONTACTS_FILE: &str = "contact_hashes.txt";
@@ -124,11 +119,6 @@ pub fn install_record(dir: &Path, account: &Account) -> io::Result<(usize, usize
     Ok((emails.len(), phones.len()))
 }
 
-/// 신원 폴더의 파일이 마지막으로 바뀐 때.
-pub fn changed(dir: &Path, name: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok()
-}
-
 impl Identity {
     pub fn is_apple_id(&self) -> bool {
         self.account.is_some()
@@ -149,12 +139,6 @@ fn hash_prefix(hex: &str) -> Option<[u8; 2]> {
     Some([byte(0)?, byte(2)?])
 }
 
-/// Apple ID 신원 폴더 %LOCALAPPDATA%\WirDrop\apple-id (있으면).
-pub fn default_apple_id_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WirDrop\apple-id");
-    dir.join("validation_record.cms").is_file().then_some(dir)
-}
-
 /// 실행이 바뀌어도 유지하는 설정. 상대가 둘 다 기억하므로 바꾸면 PC가 새 기기처럼 보입니다.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -166,11 +150,6 @@ impl State {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)?;
         Ok(State { dir })
-    }
-
-    /// %LOCALAPPDATA%\WirDrop
-    pub fn default_dir() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("WirDrop"))
     }
 
     pub fn dir(&self) -> &Path {

@@ -58,7 +58,6 @@
 //!                                   (코어 하나의 40%), 1 = 끝날 때까지 잠듦 (기본), n = n us까지
 //!                                   지켜보다가 잠듦
 //!     USBFWD_UP_BATCH=0             USB 전송 하나의 프레임들을 데이터그램 하나로 묶지 않음
-//!     USBFWD_HIGHQOS=0              Windows의 전력 조절(EcoQoS)에서 빼지 않음
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
@@ -1604,7 +1603,7 @@ fn bind_waiting(port: u16) -> io::Result<UdpSocket> {
 }
 
 fn run() -> io::Result<()> {
-    sys::process_setup(env_num::<u32>("USBFWD_HIGHQOS").unwrap_or(1) != 0);
+    sys::exit_with_parent();
     let mut args = std::env::args().skip(1);
     let (mut mac, mut port, mut peer, mut channel, mut bw, mut stop_file) = (None, 7770u16, "127.0.0.1:7771".to_string(), 149u8, 80u16, None);
     while let Some(a) = args.next() {
@@ -1617,7 +1616,6 @@ fn run() -> io::Result<()> {
             "--bw" => bw = v.parse().map_err(|_| usage())?,
             "--stop-file" => stop_file = Some(std::path::PathBuf::from(v)),
             // Android: the usbfs fd of the adapter, from the app that holds USB permission.
-            #[cfg(not(windows))]
             "--fd" => wirdrop_radio::usb::use_fd(v.parse().map_err(|_| usage())?),
             _ => return Err(usage()),
         }

@@ -11,10 +11,9 @@ use super::cpio::Entry;
 
 /// A validated relative path: one or more components, none empty, `.` or
 /// `..`, and none containing a separator, NUL, control character or bidi
-/// override. Built for Windows, components must also be names Windows
-/// creates as given (see `is_windows_name`). Components are kept in NFC:
-/// macOS and iOS send decomposed names (`한` as three jamo), which Windows
-/// shows as loose letters and treats as different from the composed name.
+/// override. Components are kept in NFC: macOS and iOS send decomposed names
+/// (`é` as `e` and an accent), which Android and Linux treat as different
+/// from the composed name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RelPath(Vec<String>);
 
@@ -85,7 +84,6 @@ fn is_component(c: &str) -> bool {
         && !c
             .chars()
             .any(|ch| ch == '/' || ch == '\\' || ch.is_control() || is_bidi_control(ch))
-        && (!cfg!(windows) || is_windows_name(c))
 }
 
 /// Bidi embeddings, overrides and isolates, which can make a name display as
@@ -93,24 +91,6 @@ fn is_component(c: &str) -> bool {
 /// plain direction marks stay allowed: real names contain them.
 fn is_bidi_control(ch: char) -> bool {
     matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Whether Windows creates a file by this name as given. A `:` makes a
-/// drive-relative path (`C:x`) or names an NTFS alternate data stream, the
-/// device names open the device whatever the extension, and a trailing dot or
-/// space is silently stripped.
-fn is_windows_name(c: &str) -> bool {
-    let stem = c.split('.').next().unwrap_or(c).trim_end_matches(' ');
-    let stem = stem.to_ascii_uppercase();
-    let port = stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"));
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || port.is_some_and(|n| {
-            matches!(n, "\u{b9}" | "\u{b2}" | "\u{b3}")
-                || (n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
-        });
-    !device && !c.ends_with(['.', ' ']) && !c.contains(['<', '>', ':', '"', '|', '?', '*'])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,33 +387,6 @@ mod tests {
         let nfd = "\u{110b}\u{116e}\u{1105}\u{1175}\u{110c}\u{1175}\u{11b8}.md";
         assert_eq!(RelPath::parse(&format!("./{nfd}")).unwrap().to_string(), "우리집.md");
         assert_eq!(RelPath::file_name(nfd).unwrap().last(), "우리집.md");
-    }
-
-    // spec: SEC-1
-    #[test]
-    fn knows_names_windows_would_change() {
-        for name in [
-            "C:x",
-            "a.txt:stream",
-            "CON",
-            "nul.txt",
-            "Com1.jpg",
-            "LPT9",
-            "COM\u{b9}",
-            "aux .txt",
-            "a.",
-            "a ",
-            "a?b",
-            "a*b",
-            "a|b",
-            "a\"b",
-            "<a>",
-        ] {
-            assert!(!is_windows_name(name), "accepted {name:?}");
-        }
-        for name in ["IMG_0049.HEIC", "CONTRACT.pdf", "COM10", "a.b.c", ".hidden"] {
-            assert!(is_windows_name(name), "refused {name:?}");
-        }
     }
 
     // spec: SEC-1
